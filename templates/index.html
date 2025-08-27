@@ -3,7 +3,6 @@
 <head>
     <meta charset="UTF-8">
     <title>DIY-MKG</title>
-    <link href="https://unpkg.com/vis-network/styles/vis-network.min.css" rel="stylesheet" type="text/css" />
     <style>
         body, html { margin: 0; padding: 0; width: 100%; height: 100%; font-family: sans-serif; background-color: #f0f2f5; }
         .view-container { width: 100%; height: 100%; }
@@ -80,6 +79,19 @@
                     </div>
                 </div>
                 <div class="control-group">
+                    <h3 class="collapsible-header">Word Size Mode</h3>
+                    <div class="collapsible-content">
+                        <label style="display:flex; gap:10px; align-items:center;">
+                            <input type="radio" name="size-mode" id="size-mode-degree" checked>
+                            Degree (edges)
+                        </label>
+                        <label style="display:flex; gap:10px; align-items:center; margin-top:6px;">
+                            <input type="radio" name="size-mode" id="size-mode-clicks">
+                            Clicks
+                        </label>
+                    </div>
+                </div>
+                <div class="control-group">
                     <h3 class="collapsible-header">Highlight by Word Tag</h3>
                     <div class="collapsible-content">
                         <div id="node-tag-highlighter-list">Loading tags...</div>
@@ -107,6 +119,8 @@
                         <label for="node-description-input">Description (Markdown supported)</label>
                         <textarea id="node-description-input" placeholder="## Title..."></textarea>
                         <button id="update-node-details-btn" style="margin-top: 10px;">Save Details & Snapshot</button>
+                        <label>Clicks</label>
+                        <div id="node-clicks" style="font-weight:600;">0</div>
                     </div>
                 </div>
                 <div class="control-group" id="suggestions-panel">
@@ -159,7 +173,9 @@
         </div>
     </div>
     
-    <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/graphology/0.25.4/graphology.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sigma.js/2.4.0/sigma.min.js"></script>
+
     <script src="/static/main.js"></script>
 </body>
 </html>
