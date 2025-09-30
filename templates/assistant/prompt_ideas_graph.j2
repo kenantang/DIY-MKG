@@ -1,0 +1,21 @@
+{# prompt_ideas_graph.j2 #}
+{% set focus = node or 'a selected node' %}
+[
+  {"prompt": "Show me the top hubs in the graph and why they matter.", "autoAnswerable": true, "intent": "hubs"},
+  {"prompt": "Group nodes by tag and list the largest groups.", "autoAnswerable": true, "intent": "group_by_tag"},
+  {"prompt": "Find the immediate neighbors of {{ focus|e }}.", "autoAnswerable": true, "intent": "neighbors", "node": "{{ node or '' }}"},
+  {"prompt": "Explain how {{ focus|e }} connects to its neighbors and what the connections mean.", "autoAnswerable": false, "intent": "explain_neighbors", "node": "{{ node or '' }}"},
+  {"prompt": "Suggest a short learning path starting from {{ focus|e }} (3–5 hops).", "autoAnswerable": true, "intent": "learning_path", "start": "{{ node or '' }}"},
+  {"prompt": "Find the shortest path between <node A> and <node B>.", "autoAnswerable": true, "intent": "shortest_path"},
+  {"prompt": "Find an alternative path that avoids highly connected hubs between <node A> and <node B>.", "autoAnswerable": true, "intent": "path_avoid_hubs"},
+  {"prompt": "Highlight nodes tagged with <tag> and summarize what they have in common.", "autoAnswerable": true, "intent": "tag_summary"},
+  {"prompt": "List edges tagged with <tag> and describe the relationship they encode.", "autoAnswerable": true, "intent": "edge_tag_summary"}
+  {% if node and neighbors %}
+  ,{"prompt": "Neighbors of {{ node|e }}: {{ neighbors|join(', ') }}. Which are most important and why?", "autoAnswerable": false, "intent": "rank_neighbors", "node": "{{ node }}"}
+  {% endif %}
+  {% if tags %}
+  {% for t in tags %}
+  ,{"prompt": "List nodes with the tag '{{ t }}' and pick one as a starting point to explore.", "autoAnswerable": true, "intent": "list_by_tag", "tag": "{{ t }}"}
+  {% endfor %}
+  {% endif %}
+]

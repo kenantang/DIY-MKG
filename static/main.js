@@ -29,6 +29,563 @@ document.addEventListener('DOMContentLoaded', function() {
     const saveSnapshotBtn = document.getElementById('save-snapshot-btn');
     const loadSnapshotBtn = document.getElementById('load-snapshot-btn');
     const snapshotList = document.getElementById('snapshot-list');
+    const graphAnswer = document.getElementById('graph-answer');
+    const clearGraphAnswerBtn = document.getElementById('clear-graph-answer-btn');
+
+    // === QUIZ LOGIC ===
+    function showQuiz() {
+        graphContainer.style.display = 'none';
+        quizContainer.style.display = 'block';
+        clearQuizUI();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function showGraph() {
+        quizContainer.style.display = 'none';
+        graphContainer.style.display = 'flex';
+
+        // Recompute sizes after becoming visible
+        requestAnimationFrame(() => {
+            if (sigmaInstance) sigmaInstance.refresh();
+        });
+    }
+    
+
+    function clearQuizUI() {
+        // Remove any prior banners/reviews
+        if (quizForm) {
+            quizForm.querySelectorAll('.quiz-score-banner, .quiz-review').forEach(n => n.remove());
+            // If previous quiz cards still exist, scrub their state
+            quizForm.querySelectorAll('.quiz-question').forEach(card => {
+                card.classList.remove('correct', 'incorrect', 'flagged');
+                const fb = card.querySelector('.feedback');
+                if (fb) { fb.style.display = 'none'; fb.textContent = ''; fb.innerHTML = ''; }
+                card.querySelectorAll('input[type="radio"]').forEach(r => (r.checked = false));
+                const inp = card.querySelector('input[type="text"]');
+                if (inp) inp.value = '';
+            });
+            // Or just nuke UI entirely if you prefer a fresh rebuild
+            // quizForm.innerHTML = '';
+        }
+
+        // Button state for a fresh attempt
+        const submit = document.getElementById('submit-quiz-btn');
+        const back = document.getElementById('confirm-and-back-to-graph-btn');
+        if (submit) { submit.disabled = false; submit.style.display = ''; }
+        if (back)   { back.style.display = 'none'; }
+
+        currentQuizData = [];
+    }
+
+
+    function buildQuizUI(items) {
+        currentQuizData = items || [];
+        const frag = document.createDocumentFragment();
+
+        items.forEach((q, qi) => {
+            const wrap = document.createElement('div');
+            wrap.className = 'quiz-question';
+            wrap.dataset.index = qi;
+            wrap.innerHTML = `
+            <div class="question-header">
+                <p>Q${qi + 1}. ${q.question || ''}</p>
+                <a class="flag-question" data-index="${qi}" style="cursor:pointer;">Flag</a>
+            </div>
+            <div class="quiz-options"></div>
+            <div class="feedback" style="display:none; margin-top:8px; font-size:.95em;"></div>
+            `;
+
+            const optsDiv = wrap.querySelector('.quiz-options');
+
+            if (q.type === 'mcq') {
+            const opts = (q.options || []).slice();
+            // Shuffle options for variety
+            for (let i = opts.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [opts[i], opts[j]] = [opts[j], opts[i]];
+            }
+            opts.forEach((opt, oi) => {
+                const id = `q${qi}_opt${oi}`;
+                const lab = document.createElement('label');
+                lab.setAttribute('for', id);
+                lab.style.display = 'block';
+                lab.innerHTML = `<input type="radio" name="q${qi}" id="${id}" value="${opt}"> ${opt}`;
+                optsDiv.appendChild(lab);
+            });
+            } else {
+            const inp = document.createElement('input');
+            inp.type = 'text';
+            inp.name = `q${qi}`;
+            inp.placeholder = 'Type your answer.';
+            inp.autocomplete = 'off';
+            inp.style.width = '100%';
+            optsDiv.appendChild(inp);
+            }
+
+            frag.appendChild(wrap);
+        });
+
+        if (quizForm) {
+            quizForm.innerHTML = '';
+            quizForm.appendChild(frag);
+        }
+
+        // Toggle “Flag” on a card
+        quizForm.querySelectorAll('.flag-question').forEach(a => {
+            a.addEventListener('click', (e) => {
+            e.preventDefault();
+            const idx = +a.dataset.index;
+            const card = quizForm.querySelector(`.quiz-question[data-index="${idx}"]`);
+            const flagged = card.classList.toggle('flagged');
+            a.textContent = flagged ? 'Flagged' : 'Flag';
+            });
+        });
+
+        // Ready to submit
+        if (submitQuizBtn) submitQuizBtn.disabled = false;
+    }
+
+
+    async function startQuiz() {
+        try {
+            clearQuizUI();
+            showQuiz();
+            const res = await fetch('/api/quiz/generate');
+            if (!res.ok) throw new Error(await res.text());
+            const data = await res.json();
+            buildQuizUI(data);
+        } catch (err) {
+            alert('Failed to start quiz: ' + err.message);
+            showGraph();
+        }
+    }
+    function getQuizCards() {
+        // Accept either .quiz-question or .question-card, in either container
+        const cards = Array.from(document.querySelectorAll(
+            '#quiz-form .quiz-question, #quiz-form .question-card, #quiz-container .quiz-question, #quiz-container .question-card'
+        ));
+
+        // Backfill data-index so future selectors work
+        cards.forEach((card, i) => {
+            if (!card.dataset.index) card.dataset.index = String(i);
+        });
+
+        return cards;
+    }
+
+    function ensureFeedbackSlot(card) {
+        // Accept .quiz-feedback or .feedback, create if missing
+        let fb = card.querySelector('.quiz-feedback, .feedback');
+        if (!fb) {
+            fb = document.createElement('div');
+            fb.className = 'quiz-feedback';
+            fb.style.marginTop = '8px';
+            fb.style.fontSize = '.95em';
+            card.appendChild(fb);
+        }
+        fb.style.display = 'block';
+        return fb;
+    }
+
+
+
+    function gradeQuiz() {
+        const cards = getQuizCards();
+        if (!cards.length) {
+            console.warn('gradeQuiz(): no quiz cards found in the DOM');
+        }
+
+        let correct = 0;
+        const answers = [];
+        const norm = (s) => (s ?? '').toString().trim().toLowerCase();
+
+        (currentQuizData || []).forEach((q, qi) => {
+            const card = cards[qi]; // use order, not querySelector by data-index
+            if (!card) {
+            console.warn('No card found for index', qi);
+            answers.push({
+                index: qi, type: q.type, question: q.question, options: q.options || null,
+                user_answer: null, correct_answer: q.answer, correct: false
+            });
+            return;
+            }
+
+            const fb = ensureFeedbackSlot(card);
+
+            // reset visuals
+            card.classList.remove('correct', 'incorrect');
+            card.style.backgroundColor = '';
+            card.style.borderColor = '';
+            card.querySelectorAll('.quiz-options label').forEach(l => {
+            l.style.borderColor = '#ccc';
+            l.style.background = '';
+            });
+
+            // read user answer
+            let userAnswer = null;
+            let chosenLabel = null;
+
+            if (q.type === 'mcq') {
+            const checked = card.querySelector('input[type="radio"]:checked');
+            userAnswer = checked ? checked.value : null;
+            if (checked) chosenLabel = checked.closest('label');
+            } else {
+            const inp = card.querySelector('input[type="text"]');
+            userAnswer = inp ? inp.value.trim() : null;
+            }
+
+            const isCorrect = norm(userAnswer) === norm(q.answer);
+
+            if (isCorrect) {
+            correct++;
+            card.classList.add('correct');
+            card.style.backgroundColor = '#e9f7ef';
+            card.style.borderColor = '#1aae6f';
+            fb.style.color = '#0b7a3b';
+            fb.textContent = '✔ Correct';
+            if (chosenLabel) {
+                chosenLabel.style.background = '#e9f7ef';
+                chosenLabel.style.borderColor = '#1aae6f';
+            }
+            } else {
+            card.classList.add('incorrect');
+            card.style.backgroundColor = '#fce8e6';
+            card.style.borderColor = '#d93025';
+            fb.style.color = '#a01d1d';
+            fb.innerHTML = `✘ Incorrect. <strong>Answer:</strong> ${q.answer ?? '—'}`;
+            if (chosenLabel) {
+                chosenLabel.style.background = '#fce8e6';
+                chosenLabel.style.borderColor = '#d93025';
+            }
+            if (q.type === 'mcq') {
+                const correctInput = Array.from(card.querySelectorAll('input[type="radio"]'))
+                .find(r => norm(r.value) === norm(q.answer));
+                if (correctInput) {
+                const lab = correctInput.closest('label');
+                if (lab) {
+                    lab.style.background = '#e9f7ef';
+                    lab.style.borderColor = '#1aae6f';
+                }
+                }
+            }
+            }
+
+            answers.push({
+            index: qi,
+            type: q.type,
+            question: q.question,
+            options: q.options || null,
+            user_answer: userAnswer,
+            correct_answer: q.answer,
+            correct: isCorrect
+            });
+        });
+
+        const total = (currentQuizData || []).length;
+        const score_pct = total ? Math.round((correct / total) * 100) : 0;
+        return { timestamp: new Date().toISOString(), total, correct, score_pct, answers };
+    }
+
+
+
+
+
+
+    async function submitQuiz() {
+        // must have a built quiz
+        const hasQuestions = !!quizForm && quizForm.querySelector('.quiz-question');
+        if (!hasQuestions || !(currentQuizData && currentQuizData.length)) {
+            alert('No quiz to submit yet. Start a quiz first.');
+            return;
+        }
+
+        // grade (this paints each card + feedback lines)
+        const results = gradeQuiz();
+
+        // save, but don't block UI if it fails
+        try {
+            await fetch('/api/quiz/save_results', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(results)
+            });
+        } catch (e) {
+            console.warn('Saving results failed:', e);
+        }
+
+        // disable/hide submit so you don't double-submit
+        const submit = document.getElementById('submit-quiz-btn');
+        const back = document.getElementById('confirm-and-back-to-graph-btn');
+        if (submit) { submit.disabled = true; submit.style.display = 'none'; }
+        if (back)   { back.style.display = ''; }
+
+        // remove old banners/reviews
+        quizForm?.querySelectorAll('.quiz-score-banner, .quiz-review').forEach(n => n.remove());
+
+        // score banner
+        const banner = document.createElement('div');
+        banner.className = 'quiz-score-banner';
+        banner.style.cssText = 'margin:14px 0; padding:10px; border:1px solid #e5e7eb; border-radius:8px; background:#f8fafc;';
+        banner.innerHTML = `<strong>Score:</strong> ${results.correct}/${results.total} (${results.score_pct}%)`;
+        quizForm?.prepend(banner);
+
+        // compact review list for misses
+        const wrong = results.answers.filter(a => !a.correct);
+        if (wrong.length) {
+            const review = document.createElement('div');
+            review.className = 'quiz-review';
+            review.style.cssText = 'margin:12px 0 6px; padding:12px; border:1px dashed #e5e7eb; border-radius:8px; background:#fff;';
+            review.innerHTML = `
+            <div style="font-weight:700; margin-bottom:8px;">Review the ones you missed:</div>
+            <ol style="margin:0; padding-left:18px;">
+                ${wrong.map(a => `
+                <li style="margin:6px 0;">
+                    <div style="font-weight:600;">Q${a.index + 1}: ${a.question}</div>
+                    <div>Your answer: <em>${a.user_answer ?? '—'}</em></div>
+                    <div>Correct answer: <strong>${a.correct_answer ?? '—'}</strong></div>
+                </li>
+                `).join('')}
+            </ol>
+            `;
+            banner.insertAdjacentElement('afterend', review);
+        }
+
+        // bring summary into view
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+
+
+
+    // Button wiring
+    startQuizBtn?.addEventListener('click', startQuiz);
+    submitQuizBtn?.addEventListener('click', submitQuiz);
+    backToGraphBtn?.addEventListener('click', () => {
+        showGraph();
+        clearQuizUI();
+    });
+
+    clearGraphAnswerBtn?.addEventListener('click', () => {
+        graphAnswer.innerHTML = '';
+        setGraphQuestion('');
+    });
+
+    const graphQuestion = document.getElementById('graph-question');
+    function setGraphQuestion(q) {
+        const txt = (q ?? '').toString().trim();
+        graphQuestion.textContent = txt || '—';
+    }
+
+    // --- Prompt Ideas Drawer refs & helpers ---
+    const ideasDrawer = document.getElementById('ideas-drawer');
+    const ideasList   = document.getElementById('ideas-list');
+    const ideasClose  = document.getElementById('ideas-close');
+    const ideasScrim  = document.getElementById('ideas-scrim');
+    const ideasFilter = document.getElementById('ideas-filter');
+    let _lastIdeas = [];
+
+    function openIdeas()  { ideasDrawer?.classList.add('open');  ideasDrawer?.setAttribute('aria-hidden','false'); }
+    function closeIdeas() { ideasDrawer?.classList.remove('open'); ideasDrawer?.setAttribute('aria-hidden','true'); }
+    ideasClose?.addEventListener('click', closeIdeas);
+    ideasScrim?.addEventListener('click', closeIdeas);
+
+    function normalizeSuggestions(suggestions) {
+        return (suggestions || []).map(s => (typeof s === 'string' ? { prompt: s, autoAnswerable: false } : s));
+    }
+
+    // --- Helper: clean up LLM responses ---
+    function renderLLMResponse(raw) {
+        let s = raw;
+
+        // If backend sent a JSON-escaped string like "\"line1\\nline2\"",
+        // JSON.parse will de-escape it to "line1\nline2".
+        try {
+            if (typeof raw === 'string' && (raw.includes('\\n') || /^"\s*[\s\S]*"\s*$/.test(raw))) {
+                s = JSON.parse(raw);
+            }
+        } catch {
+            // keep original if parse fails
+        }
+
+        // If the server actually returns plain text (not HTML),
+        // convert newlines into <br> so it’s readable.
+        if (typeof s === 'string' && !/<[a-z][\s\S]*>/i.test(s)) {
+            s = s.replace(/\n/g, '<br>');
+        }
+
+        const el = document.getElementById('llm-output');
+        if (el) el.innerHTML = s;
+    }
+
+    async function askStructured(payload) {
+        const res = await fetch('/api/assistant/ask_structured', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            const txt = await res.text();
+            throw new Error(`ask_structured failed: ${res.status} ${txt}`);
+        }
+        return await res.text(); // HTML
+    }
+
+    function renderIdeas(items) {
+        ideasList.innerHTML = '';
+        const frag = document.createDocumentFragment();
+        items.forEach((item) => {
+            const a = document.createElement('a');
+            a.href = '#';
+            a.className = 'idea-item';
+            a.innerHTML = `
+                <span>${item.prompt}</span>
+                ${item.type ? `<span class="idea-pill">${item.type}</span>` : ''}
+                ${item.autoAnswerable ? `<span class="idea-pill">auto</span>` : ''}
+            `;
+            a.addEventListener('click', async (e) => {
+                e.preventDefault();
+                if (item.autoAnswerable && item.type) {
+                    try {
+                        const html = await askStructured(item);
+                        renderLLMResponse(html);
+                        closeIdeas();
+                    } catch (err) {
+                        renderLLMResponse(String(err));
+                    }
+                } else {
+                    llmQueryInput.value = item.prompt;
+                    llmQueryInput.focus();
+                    closeIdeas();
+                }
+            });
+            frag.appendChild(a);
+        });
+        ideasList.appendChild(frag);
+    }
+
+    ideasFilter?.addEventListener('input', () => {
+        const q = ideasFilter.value.toLowerCase();
+        const filtered = !q ? _lastIdeas : _lastIdeas.filter(i => i.prompt.toLowerCase().includes(q));
+        renderIdeas(filtered);
+    });
+
+    // (Duplicated helpers kept functionally identical but re-indented)
+    async function askStructured(payload2) {
+        // New HTML endpoint
+        const res = await fetch('/api/assistant/ask_structured', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload2)
+        });
+        if (!res.ok) {
+            const txt = await res.text();
+            throw new Error(`ask_structured failed: ${res.status} ${txt}`);
+        }
+        return await res.text(); // HTML
+    }
+
+    function normalizeSuggestions(suggestions2) {
+        // Your /suggest_prompts returns objects now; but in case any are strings, coerce them
+        return (suggestions2 || []).map(s =>
+            typeof s === 'string' ? { prompt: s, autoAnswerable: false } : s
+        );
+    }
+
+    // --- Graph Ideas Drawer refs & helpers ---
+    const graphIdeasDrawer = document.getElementById('graph-ideas-drawer');
+    const graphIdeasList   = document.getElementById('graph-ideas-list');
+    const graphIdeasClose  = document.getElementById('graph-ideas-close');
+    const graphIdeasScrim  = document.getElementById('graph-ideas-scrim');
+    const graphIdeasFilter = document.getElementById('graph-ideas-filter');
+    let _lastGraphIdeas = [];
+
+    function openGraphIdeas()  { graphIdeasDrawer?.classList.add('open');  graphIdeasDrawer?.setAttribute('aria-hidden', 'false'); }
+    function closeGraphIdeas() { graphIdeasDrawer?.classList.remove('open'); graphIdeasDrawer?.setAttribute('aria-hidden', 'true'); }
+    graphIdeasClose?.addEventListener('click', closeGraphIdeas);
+    graphIdeasScrim?.addEventListener('click', closeGraphIdeas);
+
+    // ← put this immediately ABOVE: function renderGraphIdeas(items) {
+    function toStructuredFromPrompt(promptText) {
+        const text = (promptText || '').trim();
+
+        // neighbors: "immediate neighbors of X" / "neighbors of X"
+        const mNeighbors = /(immediate\s+)?neighbors?\s+(?:of|for)\s+['"]?([^'".?,]+)['"]?/i.exec(text);
+        if (mNeighbors) return { type: 'neighbors', focus: mNeighbors[2] };
+
+        // path: "path from A to B" / "shortest path between A and B"
+        const mPath = /(?:shortest\s+)?path\s+(?:between|from)\s+['"]?([^'"]+)['"]?\s+(?:and|to)\s+['"]?([^'"]+)['"]?/i.exec(text);
+        if (mPath) return { type: 'path', from: mPath[1].trim(), to: mPath[2].trim() };
+
+        // compare: "compare A and B" / "compare A vs B"
+        const mCompare = /compare\s+['"]?([^'"]+)['"]?\s+(?:and|vs\.?)\s+['"]?([^'"]+)['"]?/i.exec(text);
+        if (mCompare) return { type: 'compare', a: mCompare[1].trim(), b: mCompare[2].trim() };
+
+        // hubs: "top hubs", "most connected", "highest degree"
+        if (/hubs|most\s+connected|highest\s+degree|top\s+nodes/i.test(text)) return { type: 'hubs' };
+
+        // group_by_tag: "group nodes by tag"
+        if (/group\b.*by\b.*tag/i.test(text)) return { type: 'group_by_tag' };
+
+        // tag_nodes: "nodes with the tag 'X'" / "nodes tagged X"
+        const mTagNodes = /(?:nodes?\s+(?:with\s+(?:the\s+)?)?tag(?:s)?|tagged)\s+['"]?([^'"]+)['"]?(?:\s*(?:,|and\b).*)?$/i.exec(text);
+        if (mTagNodes) return { type: 'tag_nodes', tag: mTagNodes[1].trim() };
+
+        // tag_links: "links/edges with the tag 'X'"
+        const mTagLinks = /(?:links?|edges?)\s+(?:with\s+(?:the\s+)?)?tag(?:s)?\s+['"]?([^'"]+)['"]?/i.exec(text);
+        if (mTagLinks) return { type: 'tag_links', tag: mTagLinks[1].trim() };
+
+        // learning_path: "learning path from A to B"
+        const mLP = /learning\s+path\s+from\s+['"]?([^'"]+)['"]?\s+to\s+['"]?([^'"]+)['"]?/i.exec(text);
+        if (mLP) return { type: 'learning_path', from: mLP[1].trim(), to: mLP[2].trim() };
+
+        // fallback
+        return { type: null, prompt: text };
+    }
+
+    function renderGraphIdeas(items) {
+        graphIdeasList.innerHTML = '';
+        const frag = document.createDocumentFragment();
+        (items || []).forEach((item) => {
+            const a = document.createElement('a');
+            a.href = '#';
+            a.className = 'idea-item';
+            a.innerHTML = `
+                <span>${item.prompt}</span>
+                ${item.type ? `<span class="idea-pill">${item.type}</span>` : ''}
+                ${item.autoAnswerable ? `<span class="idea-pill">auto</span>` : ''}
+            `;
+            a.addEventListener('click', async (e) => {
+                e.preventDefault();
+                // Show what was asked
+                const asked = item.prompt || item.title || '(no question)';
+                setGraphQuestion(asked);
+                graphAnswer.innerText = 'Consulting the graph...';
+                // Use provided structured type if present, otherwise derive one from text
+                const payload = (item && item.type) ? item : toStructuredFromPrompt(asked);
+                console.debug('Graph payload →', payload);
+                try {
+                    const html = await askStructured(payload);
+                    graphAnswer.innerHTML = html;
+                } catch (err) {
+                    graphAnswer.textContent = `Error: ${err.message}`;
+                }
+                closeGraphIdeas();
+            });
+
+            const li = document.createElement('div');
+            li.appendChild(a);
+            frag.appendChild(li);
+        });
+        graphIdeasList.appendChild(frag);
+    }
+
+    graphIdeasFilter?.addEventListener('input', () => {
+        const q = (graphIdeasFilter.value || '').toLowerCase();
+        const filtered = !q ? _lastGraphIdeas : _lastGraphIdeas.filter(i => (i.prompt || '').toLowerCase().includes(q));
+        renderGraphIdeas(filtered);
+    });
+
+
 
     // --- Sigma.js variables ---
     let sigmaInstance = null;
@@ -511,15 +1068,16 @@ document.addEventListener('DOMContentLoaded', function() {
                 const opacity = sCluster === tCluster ? baseOpacity + 0.2 : baseOpacity;
 
                 outEdges.push({
-                    from: fromId,
-                    to: toId,
+                    source: fromId,
+                    target: toId,
                     label: '', // Start empty, show on hover/highlight
                     originalLabel: edge.label || (edgeTags.length > 0 ? edgeTags[0] : ''),
                     size: Math.max(0.8, Math.min(4, edgeStyle.width * (edgeWeight || 1))),
                     color: edgeStyle.color,
                     opacity: opacity,
                     weight: edgeWeight,
-                    relationshipType: edgeTags[0] || 'related'
+                    relationshipType: edgeTags[0] || 'related',
+                    type: "line"
                 });
             }
         });
@@ -1176,7 +1734,7 @@ document.addEventListener('DOMContentLoaded', function() {
             renderLabels: true,
             renderEdgeLabels: isZoomedView || isExpandedMode,  // show labels in expanded mode
             defaultNodeType: "circle",
-            defaultEdgeType: "arrow",
+            defaultEdgeType: "line",
             labelDensity: isZoomedView ? 0.05 : (isExpandedMode ? 0.1 : 0.3),
             labelGridCellSize: 60,
             labelRenderedSizeThreshold: isZoomedView ? 0 : (isExpandedMode ? 0 : 8),
@@ -1194,7 +1752,8 @@ document.addEventListener('DOMContentLoaded', function() {
             maxCameraRatio: 15,
             hideEdgesOnMove: false,
             hideLabelsOnMove: false,
-            renderLabelsWhileDragging: true
+            renderLabelsWhileDragging: true,
+            allowInvalidContainer: true
         });
         sigmaInstance.setSetting('nodeReducer', (node, attrs) => {
         // Always render the computed size (baseSize), never a tiny placeholder
@@ -1895,40 +2454,33 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('quiz-header').innerText = 'Knowledge Quiz';
     }
 
-    function submitQuiz() {
-        currentQuizData.forEach((q, index) => {
-            const questionDiv = document.getElementById(`question-${index}`);
-            let userAnswer, isCorrect = false;
-            
-            if (q.type === 'mcq') {
-                const selectedOption = quizForm.querySelector(`input[name="q${index}"]:checked`);
-                userAnswer = selectedOption ? selectedOption.value : null;
-                isCorrect = userAnswer === q.answer;
-            } else {
-                const inputElem = quizForm.querySelector(`input[name="q${index}"]`);
-                userAnswer = inputElem.value;
-                isCorrect = userAnswer.trim().toLowerCase() === q.answer.trim().toLowerCase();
-                inputElem.disabled = true;
-            }
-            
-            const feedbackDiv = questionDiv.querySelector('.feedback');
-            feedbackDiv.style.display = 'block';
-            questionDiv.querySelector('.flag-question').style.display = 'inline-flex';
-            
-            if (isCorrect) {
-                questionDiv.classList.add('correct');
-                feedbackDiv.innerText = 'Correct!';
-            } else {
-                questionDiv.classList.add('incorrect');
-                feedbackDiv.innerText = `Incorrect. The correct answer is: ${q.answer}`;
-            }
-        });
-        
-        quizForm.querySelectorAll('input[type="radio"]').forEach(input => input.disabled = true);
-        document.getElementById('quiz-header').innerText = `Quiz Complete! Review your answers.`;
-        submitQuizBtn.style.display = 'none';
-        backToGraphBtn.style.display = 'block';
+    async function submitQuiz() {
+        const results = gradeQuiz();
+
+        try {
+            await fetch('/api/quiz/save_results', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(results)
+            });
+        } catch (e) {
+            console.warn('Saving results failed:', e);
+        }
+
+        const submit = document.getElementById('submit-quiz-btn');
+        const back = document.getElementById('confirm-and-back-to-graph-btn');
+        if (submit) submit.style.display = 'none';
+        if (back) back.style.display = '';
+
+        const banner = document.createElement('div');
+        banner.style.cssText =
+            'margin:14px 0; padding:10px; border:1px solid #e5e7eb; border-radius:8px; background:#f8fafc;';
+        banner.innerHTML = `<strong>Score:</strong> ${results.correct}/${results.total} (${results.score_pct}%)`;
+        quizForm.prepend(banner);
+
+        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+
 
     function confirmAndReturnToGraph() {
         const resultsToSave = [];
@@ -1954,17 +2506,114 @@ document.addEventListener('DOMContentLoaded', function() {
         graphContainer.style.display = 'flex';
     }
 
-    // --- LLM Integration ---
-    async function queryLLM(queryText) {
-        llmOutput.innerText = "Querying AI... Please wait.";
-        const response = await fetch('/api/llm/query', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({query: queryText})
-        });
-        const data = await response.json();
-        llmOutput.innerText = data.response;
+    // --- Graph Assistant (no-LLM) ---
+    async function askGraphAssistant(rawText) {
+      const text = (rawText || '').trim();
+      if (!text) return;
+      graphAnswer.innerText = "Consulting the graph...";
+
+      // light intent detection for structured calls
+      const mDef  = /^define\s+(.+)/i.exec(text);
+      const mPath = /^path\s+from\s+(.+)\s+to\s+(.+)/i.exec(text);
+
+      let payload = { type: null, prompt: text };
+      if (mDef)      payload = { type: 'define', term: mDef[1].trim() };
+      else if (mPath) payload = { type: 'path', from: mPath[1].trim(), to: mPath[2].trim() };
+
+      try {
+            const html = await askStructured(payload); // server returns HTML via answer_basic.j2
+            graphAnswer.innerHTML = html;
+        } catch (e) {
+        graphAnswer.textContent = String(e);
+      }
     }
+
+    function renderPromptIdeas(ideas = []) {
+        llmOutput.innerHTML = '';
+        if (!ideas.length) {
+            llmOutput.textContent = 'No ideas yet.';
+            return;
+        }
+        const ul = document.createElement('ul');
+        ul.style.paddingLeft = '18px';
+        ideas.forEach(text => {
+            const li = document.createElement('li');
+            const a = document.createElement('a');
+            a.href = '#';
+            a.textContent = text;
+            a.addEventListener('click', (e) => {
+            e.preventDefault();
+            llmQueryInput.value = text;        // fill the box
+            askGraphAssistant(text);           // and run it
+            });
+            li.appendChild(a);
+            ul.appendChild(li);
+        });
+        llmOutput.appendChild(ul);
+    }
+    document.getElementById('prompt-ideas-btn')?.addEventListener('click', async () => {
+      const node = window.currentFocusNode || '';
+      const url = node
+        ? `/api/assistant/suggest_prompts?node_id=${encodeURIComponent(node)}`
+        : `/api/assistant/suggest_prompts`;
+
+      try {
+        const r = await fetch(url);
+        const { suggestions } = await r.json();
+        _lastIdeas = normalizeSuggestions(suggestions);
+        ideasFilter.value = '';
+        renderIdeas(_lastIdeas);
+        openIdeas();
+      } catch (e) {
+        llmOutput.textContent = `Error: ${e.message}`;
+      }
+    });
+    document.getElementById('graph-prompts-btn')?.addEventListener('click', async () => {
+        const node = window.currentFocusNode || '';
+        const url = node
+            ? `/api/assistant/suggest_graph_prompts?node_id=${encodeURIComponent(node)}`
+            : `/api/assistant/suggest_graph_prompts`;
+        try {
+            const r = await fetch(url);
+            const { suggestions } = await r.json();
+            _lastGraphIdeas = normalizeSuggestions(suggestions);  // reuse your existing normalizer
+            graphIdeasFilter.value = '';
+            renderGraphIdeas(_lastGraphIdeas);
+            openGraphIdeas();
+        } catch (e) {
+            graphAnswer.textContent = `Error: ${e.message}`;
+        }
+    });
+
+
+
+    document.getElementById('llm-query-btn')?.addEventListener('click', async () => {
+        const raw = (llmQueryInput.value || '').trim();
+        if (!raw) return;
+
+        // Light intent detection for structured questions
+        const mDef  = /^define\s+(.+)/i.exec(raw);
+        const mPath = /^path\s+from\s+(.+)\s+to\s+(.+)/i.exec(raw);
+
+        let payload;
+        if (mDef) {
+            payload = { type: 'define', term: mDef[1].trim() };
+        } else if (mPath) {
+            payload = { type: 'path', from: mPath[1].trim(), to: mPath[2].trim() };
+        } else {
+            payload = { type: null, prompt: raw }; // freeform fallback
+        }
+
+        try {
+            const html = await askStructured(payload); // <- returns HTML
+            llmOutput.innerHTML = html;
+        } catch (err) {
+            renderLLMResponse(String(err));
+        }
+    });
+
+
+
 
     // --- UI Button Bindings ---
     document.querySelectorAll('.collapsible-header').forEach(header => {
@@ -1978,7 +2627,24 @@ document.addEventListener('DOMContentLoaded', function() {
     startQuizBtn.addEventListener('click', startQuiz);
     submitQuizBtn.addEventListener('click', submitQuiz);
     backToGraphBtn.addEventListener('click', confirmAndReturnToGraph);
-    llmQueryBtn.addEventListener('click', () => queryLLM(llmQueryInput.value));
+    llmQueryBtn.addEventListener('click', async () => {
+        const q = (llmQueryInput.value || '').trim();
+        if (!q) {
+            llmOutput.innerHTML = 'Type a question first.';
+            return;
+        }
+
+        // This route returns HTML (Jinja template) like the define flow
+        const res = await fetch('/api/assistant/ask_structured', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'text/html' },
+            body: JSON.stringify({ type: 'ask', question: q })
+        });
+
+        const html = await res.text(); // server returns rendered HTML snippet
+        llmOutput.innerHTML = html;    // paint it into your panel
+    });
+
     document.getElementById('overview-btn').addEventListener('click', drawOverviewGraph);
     document.getElementById('search-btn').addEventListener('click', () => drawZoomedInGraph(searchInput.value));
 

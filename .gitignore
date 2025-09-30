@@ -1,2 +1,6 @@
 graph_snapshots/*
 quiz_history/*
+.env
+assistant_history/*
+cache/*
+data/*
