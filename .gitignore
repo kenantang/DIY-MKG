@@ -4,3 +4,4 @@ quiz_history/*
 assistant_history/*
 cache/*
 data/*
+__pycache__/*

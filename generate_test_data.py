@@ -1,612 +1,628 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """
-Large Dataset Generator for DIY-MKG Testing
-Creates a realistic multilingual vocabulary graph with 3000+ nodes for performance testing.
+generate_test_data.py — Build graph snapshots with high-quality BabelNet data.
+
+Modes:
+  --mode=synthetic  (no BabelNet dependency; quick smoke test)
+  --mode=babelnet   (official BabelNet Python API, online mode)
+
+Prereqs for babelnet mode:
+  - Python 3.8 environment
+  - pip install babelnet networkx
+  - babelnet_conf.yml in CWD with:
+        RESTFUL_KEY: 'YOUR-KEY'
+        RESTFUL_URL: 'https://babelnet.io/v9/service'
+
+Performance controls (CLI):
+  --languages EN,ES,FR,DE,IT     # which languages to include (default: EN,ES,FR,DE,IT)
+  --words-per-lang 50            # target words per language (default 50)
+  --intra-mode star|clique       # star = hub-and-spoke per synset (default), clique = all pairs
+  --max-sem-edges 8              # cap semantic edges per synset (default 8)
+
+Debug:
+  export BN_DEBUG=1  # to print per-lemma/synset diagnostics
 """
 
-import json
-import random
-import networkx as nx
-from datetime import datetime
 import os
+import re
+import sys
+import json
+import argparse
+import datetime as dt
+from collections import defaultdict
 
-# Language data with realistic vocabulary
-LANGUAGE_DATA = {
-    'english': {
-        'words': [
-            # Food
-            'apple', 'banana', 'orange', 'bread', 'milk', 'cheese', 'chicken', 'beef', 'fish', 'rice',
-            'pasta', 'pizza', 'salad', 'soup', 'cake', 'cookie', 'chocolate', 'coffee', 'tea', 'water',
-            'sandwich', 'burger', 'fries', 'potato', 'tomato', 'carrot', 'onion', 'garlic', 'pepper', 'salt',
-            
-            # Animals
-            'dog', 'cat', 'horse', 'cow', 'pig', 'sheep', 'goat', 'chicken', 'duck', 'bird',
-            'fish', 'whale', 'dolphin', 'shark', 'tiger', 'lion', 'elephant', 'monkey', 'bear', 'wolf',
-            'rabbit', 'mouse', 'rat', 'snake', 'frog', 'butterfly', 'bee', 'spider', 'ant', 'fly',
-            
-            # Colors
-            'red', 'blue', 'green', 'yellow', 'orange', 'purple', 'pink', 'brown', 'black', 'white',
-            'gray', 'silver', 'gold', 'violet', 'indigo', 'turquoise', 'maroon', 'navy', 'lime', 'olive',
-            
-            # Body parts
-            'head', 'face', 'eye', 'nose', 'mouth', 'ear', 'hair', 'neck', 'shoulder', 'arm',
-            'hand', 'finger', 'chest', 'back', 'stomach', 'leg', 'knee', 'foot', 'toe', 'heart',
-            
-            # Family
-            'mother', 'father', 'parent', 'child', 'son', 'daughter', 'brother', 'sister', 'grandmother',
-            'grandfather', 'aunt', 'uncle', 'cousin', 'wife', 'husband', 'family', 'baby', 'adult',
-            
-            # House
-            'house', 'home', 'room', 'kitchen', 'bedroom', 'bathroom', 'living room', 'door', 'window',
-            'wall', 'floor', 'ceiling', 'roof', 'garden', 'garage', 'stairs', 'table', 'chair', 'bed',
-            
-            # Nature
-            'tree', 'flower', 'grass', 'mountain', 'river', 'lake', 'ocean', 'forest', 'desert', 'island',
-            'sun', 'moon', 'star', 'cloud', 'rain', 'snow', 'wind', 'fire', 'earth', 'water',
-            
-            # Time
-            'morning', 'afternoon', 'evening', 'night', 'day', 'week', 'month', 'year', 'today', 'tomorrow',
-            'yesterday', 'hour', 'minute', 'second', 'clock', 'watch', 'calendar', 'season', 'spring', 'summer',
-            
-            # Actions
-            'run', 'walk', 'jump', 'swim', 'fly', 'eat', 'drink', 'sleep', 'wake', 'work',
-            'play', 'read', 'write', 'speak', 'listen', 'see', 'hear', 'feel', 'think', 'know',
-            
-            # Objects
-            'book', 'pen', 'pencil', 'paper', 'computer', 'phone', 'car', 'bicycle', 'train', 'plane',
-            'boat', 'bus', 'truck', 'motorcycle', 'key', 'money', 'bag', 'box', 'bottle', 'cup'
-        ],
-        'tags': ['English', 'Germanic', 'Indo-European']
-    },
-    
-    'spanish': {
-        'words': [
-            # Food (Spanish)
-            'manzana', 'plátano', 'naranja', 'pan', 'leche', 'queso', 'pollo', 'carne', 'pescado', 'arroz',
-            'pasta', 'pizza', 'ensalada', 'sopa', 'pastel', 'galleta', 'chocolate', 'café', 'té', 'agua',
-            'bocadillo', 'hamburguesa', 'patatas', 'papa', 'tomate', 'zanahoria', 'cebolla', 'ajo', 'pimienta', 'sal',
-            
-            # Animals (Spanish)
-            'perro', 'gato', 'caballo', 'vaca', 'cerdo', 'oveja', 'cabra', 'pollo', 'pato', 'pájaro',
-            'pez', 'ballena', 'delfín', 'tiburón', 'tigre', 'león', 'elefante', 'mono', 'oso', 'lobo',
-            'conejo', 'ratón', 'rata', 'serpiente', 'rana', 'mariposa', 'abeja', 'araña', 'hormiga', 'mosca',
-            
-            # Colors (Spanish)
-            'rojo', 'azul', 'verde', 'amarillo', 'naranja', 'morado', 'rosa', 'marrón', 'negro', 'blanco',
-            'gris', 'plata', 'oro', 'violeta', 'índigo', 'turquesa', 'granate', 'marino', 'lima', 'oliva',
-            
-            # Family (Spanish)
-            'madre', 'padre', 'padre/madre', 'niño', 'hijo', 'hija', 'hermano', 'hermana', 'abuela',
-            'abuelo', 'tía', 'tío', 'primo', 'esposa', 'esposo', 'familia', 'bebé', 'adulto',
-            
-            # Actions (Spanish)
-            'correr', 'caminar', 'saltar', 'nadar', 'volar', 'comer', 'beber', 'dormir', 'despertar', 'trabajar',
-            'jugar', 'leer', 'escribir', 'hablar', 'escuchar', 'ver', 'oír', 'sentir', 'pensar', 'saber'
-        ],
-        'tags': ['Spanish', 'Romance', 'Indo-European']
-    },
-    
-    'french': {
-        'words': [
-            # Food (French)
-            'pomme', 'banane', 'orange', 'pain', 'lait', 'fromage', 'poulet', 'viande', 'poisson', 'riz',
-            'pâtes', 'pizza', 'salade', 'soupe', 'gâteau', 'biscuit', 'chocolat', 'café', 'thé', 'eau',
-            
-            # Animals (French)
-            'chien', 'chat', 'cheval', 'vache', 'cochon', 'mouton', 'chèvre', 'poulet', 'canard', 'oiseau',
-            'poisson', 'baleine', 'dauphin', 'requin', 'tigre', 'lion', 'éléphant', 'singe', 'ours', 'loup',
-            
-            # Colors (French)
-            'rouge', 'bleu', 'vert', 'jaune', 'orange', 'violet', 'rose', 'brun', 'noir', 'blanc',
-            
-            # Family (French)
-            'mère', 'père', 'parent', 'enfant', 'fils', 'fille', 'frère', 'sœur', 'grand-mère',
-            'grand-père', 'tante', 'oncle', 'cousin', 'épouse', 'époux', 'famille', 'bébé', 'adulte',
-            
-            # Actions (French)
-            'courir', 'marcher', 'sauter', 'nager', 'voler', 'manger', 'boire', 'dormir', 'réveiller', 'travailler'
-        ],
-        'tags': ['French', 'Romance', 'Indo-European']
-    },
-    
-    'german': {
-        'words': [
-            # Food (German)
-            'Apfel', 'Banane', 'Orange', 'Brot', 'Milch', 'Käse', 'Huhn', 'Fleisch', 'Fisch', 'Reis',
-            'Nudeln', 'Pizza', 'Salat', 'Suppe', 'Kuchen', 'Keks', 'Schokolade', 'Kaffee', 'Tee', 'Wasser',
-            
-            # Animals (German)
-            'Hund', 'Katze', 'Pferd', 'Kuh', 'Schwein', 'Schaf', 'Ziege', 'Huhn', 'Ente', 'Vogel',
-            'Fisch', 'Wal', 'Delfin', 'Hai', 'Tiger', 'Löwe', 'Elefant', 'Affe', 'Bär', 'Wolf',
-            
-            # Colors (German)
-            'rot', 'blau', 'grün', 'gelb', 'orange', 'lila', 'rosa', 'braun', 'schwarz', 'weiß',
-            
-            # Family (German)
-            'Mutter', 'Vater', 'Eltern', 'Kind', 'Sohn', 'Tochter', 'Bruder', 'Schwester', 'Großmutter',
-            'Großvater', 'Tante', 'Onkel', 'Cousin', 'Ehefrau', 'Ehemann', 'Familie', 'Baby', 'Erwachsener',
-            
-            # Actions (German)
-            'laufen', 'gehen', 'springen', 'schwimmen', 'fliegen', 'essen', 'trinken', 'schlafen', 'aufwachen', 'arbeiten'
-        ],
-        'tags': ['German', 'Germanic', 'Indo-European']
-    },
-    
-    'japanese': {
-        'words': [
-            # Food (Japanese)
-            'りんご', 'バナナ', 'オレンジ', 'パン', 'ミルク', 'チーズ', 'チキン', '肉', '魚', 'ご飯',
-            'パスタ', 'ピザ', 'サラダ', 'スープ', 'ケーキ', 'クッキー', 'チョコレート', 'コーヒー', '茶', '水',
-            
-            # Animals (Japanese)
-            '犬', '猫', '馬', '牛', '豚', '羊', 'ヤギ', '鶏', 'アヒル', '鳥',
-            '魚', 'クジラ', 'イルカ', 'サメ', 'トラ', 'ライオン', 'ゾウ', 'サル', 'クマ', 'オオカミ',
-            
-            # Colors (Japanese)
-            '赤', '青', '緑', '黄色', 'オレンジ', '紫', 'ピンク', '茶色', '黒', '白',
-            
-            # Family (Japanese)
-            '母', '父', '親', '子供', '息子', '娘', '兄弟', '姉妹', '祖母',
-            '祖父', 'おば', 'おじ', 'いとこ', '妻', '夫', '家族', '赤ちゃん', '大人',
-            
-            # Actions (Japanese)
-            '走る', '歩く', '跳ぶ', '泳ぐ', '飛ぶ', '食べる', '飲む', '寝る', '起きる', '働く'
-        ],
-        'tags': ['Japanese', 'Japonic', 'East Asian']
-    },
-    
-    'korean': {
-        'words': [
-            # Food (Korean)
-            '사과', '바나나', '오렌지', '빵', '우유', '치즈', '닭고기', '고기', '생선', '밥',
-            '파스타', '피자', '샐러드', '수프', '케이크', '쿠키', '초콜릿', '커피', '차', '물',
-            
-            # Animals (Korean)
-            '개', '고양이', '말', '소', '돼지', '양', '염소', '닭', '오리', '새',
-            '물고기', '고래', '돌고래', '상어', '호랑이', '사자', '코끼리', '원숭이', '곰', '늑대',
-            
-            # Colors (Korean)
-            '빨간색', '파란색', '초록색', '노란색', '주황색', '보라색', '분홍색', '갈색', '검은색', '흰색',
-            
-            # Family (Korean)
-            '어머니', '아버지', '부모', '아이', '아들', '딸', '형제', '자매', '할머니',
-            '할아버지', '이모', '삼촌', '사촌', '아내', '남편', '가족', '아기', '어른',
-            
-            # Actions (Korean)
-            '달리다', '걷다', '뛰다', '수영하다', '날다', '먹다', '마시다', '자다', '일어나다', '일하다'
-        ],
-        'tags': ['Korean', 'Koreanic', 'East Asian']
-    }
+import networkx as nx
+from networkx.readwrite import json_graph
+
+# ---------------------------
+# Optional imports (only needed in --mode=babelnet)
+# ---------------------------
+BN_AVAILABLE = True
+try:
+    import babelnet as bn
+    try:
+        from babelnet import Language
+    except Exception:
+        from babelnet.language import Language
+    try:
+        from babelnet.pos import POS
+    except Exception:
+        POS = None
+    try:
+        from babelnet.data.relation import BabelPointer
+    except Exception:
+        BabelPointer = None
+except Exception:
+    BN_AVAILABLE = False
+    bn = None
+    Language = None
+    POS = None
+    BabelPointer = None
+
+SNAPSHOT_DIR = "graph_snapshots"
+os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+
+# Edge mapping keyed by *string* relation names
+REL_MAP = {
+    "SYNONYM":    {"label": "Synonym",  "tags": ["Synonym", "Similar"],            "desc": "Same synset (synonyms)"},
+    "HYPERNYM":   {"label": "Category", "tags": ["Category", "Related"],           "desc": "Hypernym relation"},
+    "HYPONYM":    {"label": "Category", "tags": ["Category", "Related"],           "desc": "Hyponym relation"},
+    "DERIVATION": {"label": "Derived",  "tags": ["Derivation", "Word Formation"],  "desc": "Derivationally related"},
+}
+TRANSLATION_META = {"label":"Translation","tags":["Translation","Equivalent"],"desc":"Cross-lingual equivalent"}
+
+LANG_TAG = {
+    "EN":"English","ES":"Spanish","FR":"French","DE":"German","IT":"Italian",
+    "PT":"Portuguese","RU":"Russian","JA":"Japanese","KO":"Korean",
+    "ZH":"Chinese","AR":"Arabic","HI":"Hindi",
 }
 
-# Connection types for creating realistic edges
-CONNECTION_TYPES = [
-    {'label': 'Translation', 'tags': ['Translation', 'Equivalent'], 'description': 'Direct translation equivalent'},
-    {'label': 'Cognate', 'tags': ['Cognate', 'Etymology'], 'description': 'Words sharing common origin'},
-    {'label': 'Synonym', 'tags': ['Synonym', 'Similar'], 'description': 'Words with similar meaning'},
-    {'label': 'Antonym', 'tags': ['Antonym', 'Opposite'], 'description': 'Words with opposite meaning'},
-    {'label': 'Category', 'tags': ['Category', 'Related'], 'description': 'Words in the same category'},
-    {'label': 'Compound', 'tags': ['Compound', 'Word Formation'], 'description': 'Part of compound word'},
-    {'label': 'Derived', 'tags': ['Derivation', 'Word Formation'], 'description': 'Morphologically related'},
-    {'label': 'Cultural', 'tags': ['Cultural', 'Context'], 'description': 'Culturally related concepts'}
-]
+# ---------------------------
+# Utilities
+# ---------------------------
+def _clean(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").strip())
 
-def generate_expanded_vocabulary():
-    """Generate additional vocabulary by creating variations and combinations."""
-    expanded_data = {}
-    
-    for lang, data in LANGUAGE_DATA.items():
-        expanded_words = data['words'].copy()
-        
-        # Add compound words and variations
-        base_words = data['words'][:50]  # Use first 50 as base
-        
-        # Generate some compound-like variations
-        if lang == 'english':
-            compounds = [
-                'apple tree', 'milk chocolate', 'fish market', 'dog house', 'car park',
-                'book store', 'coffee shop', 'tea cup', 'water bottle', 'food court',
-                'cat food', 'dog food', 'fish tank', 'bird cage', 'horse riding',
-                'morning coffee', 'evening tea', 'night light', 'day time', 'work place'
-            ]
-            expanded_words.extend(compounds)
-            
-        elif lang == 'spanish':
-            compounds = [
-                'árbol de manzana', 'chocolate con leche', 'mercado de pescado', 'casa del perro',
-                'tienda de libros', 'cafetería', 'taza de té', 'botella de agua', 'comida para gatos'
-            ]
-            expanded_words.extend(compounds)
-            
-        # Add numbered variations to reach target count
-        base_count = len(expanded_words)
-        target_per_language = 600  # Aim for ~600 words per language
-        
-        if base_count < target_per_language:
-            for i in range(target_per_language - base_count):
-                # Create variations with numbers/prefixes
-                base_word = random.choice(base_words)
-                if lang == 'english':
-                    variations = [f"{base_word} {i+1}", f"big {base_word}", f"small {base_word}", 
-                                f"old {base_word}", f"new {base_word}", f"good {base_word}"]
-                else:
-                    variations = [f"{base_word}_{i+1}", f"{base_word}_grande", f"{base_word}_pequeño"]
-                
-                expanded_words.append(random.choice(variations))
-        
-        expanded_data[lang] = {
-            'words': expanded_words[:target_per_language],
-            'tags': data['tags']
-        }
-    
-    return expanded_data
+def _node_id(lemma: str, lang_code: str) -> str:
+    return _clean(lemma)
 
-def create_semantic_categories():
-    """Create semantic categories for better edge generation."""
-    return {
-        'food': ['apple', 'banana', 'bread', 'milk', 'cheese', 'manzana', 'plátano', 'pan', 'leche', 'queso',
-                'pomme', 'banane', 'pain', 'lait', 'fromage', 'Apfel', 'Banane', 'Brot', 'Milch', 'Käse',
-                'りんご', 'バナナ', 'パン', 'ミルク', 'チーズ', '사과', '바나나', '빵', '우유', '치즈'],
-        
-        'animals': ['dog', 'cat', 'horse', 'perro', 'gato', 'caballo', 'chien', 'chat', 'cheval',
-                   'Hund', 'Katze', 'Pferd', '犬', '猫', '馬', '개', '고양이', '말'],
-        
-        'colors': ['red', 'blue', 'green', 'rojo', 'azul', 'verde', 'rouge', 'bleu', 'vert',
-                  'rot', 'blau', 'grün', '赤', '青', '緑', '빨간색', '파란색', '초록색'],
-        
-        'family': ['mother', 'father', 'child', 'madre', 'padre', 'niño', 'mère', 'père', 'enfant',
-                  'Mutter', 'Vater', 'Kind', '母', '父', '子供', '어머니', '아버지', '아이'],
-        
-        'actions': ['run', 'walk', 'eat', 'correr', 'caminar', 'comer', 'courir', 'marcher', 'manger',
-                   'laufen', 'gehen', 'essen', '走る', '歩く', '食べる', '달리다', '걷다', '먹다']
-    }
+def _lang_tag(lang_obj_or_code) -> str:
+    code = getattr(lang_obj_or_code, "name", None) or str(lang_obj_or_code)
+    return LANG_TAG.get(code, code)
 
-def generate_large_dataset():
-    """Generate a large dataset with 3000+ nodes and realistic connections."""
-    print("Generating large test dataset...")
-    
-    # Create the graph
-    G = nx.Graph()
-    
-    # Generate expanded vocabulary
-    expanded_data = generate_expanded_vocabulary()
-    semantic_categories = create_semantic_categories()
-    
-    all_words = []
-    word_to_lang = {}
-    word_to_category = {}
-    
-    # Add all words as nodes
-    node_count = 0
-    for lang, data in expanded_data.items():
-        for word in data['words']:
-            if node_count >= 3000:  # Stop at 3000 nodes
-                break
-                
-            # Create realistic descriptions
-            category = None
-            for cat, cat_words in semantic_categories.items():
-                if word in cat_words or any(base in word.lower() for base in cat_words[:10]):
-                    category = cat
-                    break
-            
-            if not category:
-                category = 'general'
-            
-            description = f"The {lang.title()} word for a concept in the {category} category."
-            if lang != 'english':
-                description += f" Learned vocabulary item in {lang.title()}."
-            
-            # Add node
-            G.add_node(word, 
-                      title={
-                          'tags': data['tags'] + [category.title()],
-                          'description': description
-                      },
-                      click_count=random.randint(0, 10))
-            
-            all_words.append(word)
-            word_to_lang[word] = lang
-            word_to_category[word] = category
-            node_count += 1
-            
-        if node_count >= 3000:
-            break
-    
-    print(f"Added {len(all_words)} nodes")
-    
-    # Generate edges
-    edge_count = 0
-    target_edges = min(8000, len(all_words) * 3)  # Aim for ~3 edges per node
-    
-    print(f"Generating {target_edges} edges...")
-    
-    # 1. Translation pairs (highest priority)
-    translation_pairs = []
-    for category, cat_words in semantic_categories.items():
-        # Group by meaning
-        meaning_groups = {}
-        for word in cat_words:
-            if word in all_words:
-                # Find the base meaning (use English as reference)
-                base_meaning = word
-                if word_to_lang[word] != 'english':
-                    # Find English equivalent
-                    eng_words = [w for w in cat_words if word_to_lang.get(w) == 'english']
-                    if eng_words:
-                        # Simple heuristic: find by position in category
-                        word_idx = cat_words.index(word) if word in cat_words else 0
-                        eng_idx = word_idx % len(eng_words)
-                        base_meaning = eng_words[eng_idx]
-                
-                if base_meaning not in meaning_groups:
-                    meaning_groups[base_meaning] = []
-                meaning_groups[base_meaning].append(word)
-        
-        # Create translation edges
-        for meaning, words in meaning_groups.items():
-            if len(words) > 1:
-                for i in range(len(words)):
-                    for j in range(i + 1, len(words)):
-                        if edge_count < target_edges:
-                            connection = CONNECTION_TYPES[0]  # Translation
-                            G.add_edge(words[i], words[j], 
-                                     label=connection['label'],
-                                     details={
-                                         'tags': connection['tags'],
-                                         'description': f"{connection['description']} between {word_to_lang[words[i]].title()} and {word_to_lang[words[j]].title()}"
-                                     })
-                            edge_count += 1
-                            translation_pairs.append((words[i], words[j]))
-    
-    print(f"Added {edge_count} translation edges")
-    
-    # 2. Category-based connections
-    for category, cat_words in semantic_categories.items():
-        category_nodes = [w for w in cat_words if w in all_words]
-        if len(category_nodes) > 1:
-            # Connect some words within the same category
-            num_connections = min(len(category_nodes) * 2, target_edges - edge_count)
-            
-            for _ in range(num_connections):
-                if edge_count >= target_edges:
-                    break
-                    
-                word1, word2 = random.sample(category_nodes, 2)
-                if not G.has_edge(word1, word2):
-                    connection = CONNECTION_TYPES[4]  # Category
-                    G.add_edge(word1, word2,
-                             label=connection['label'],
-                             details={
-                                 'tags': connection['tags'] + [category.title()],
-                                 'description': f"Both words belong to the {category} category"
-                             })
-                    edge_count += 1
-    
-    print(f"Added category edges, total: {edge_count}")
-    
-    # 3. Language family connections (cognates)
-    language_families = {
-        'romance': ['spanish', 'french'],
-        'germanic': ['english', 'german'],
-        'east_asian': ['japanese', 'korean']
-    }
-    
-    for family, languages in language_families.items():
-        if len(languages) > 1:
-            # Find words from these languages and create cognate connections
-            family_words = {lang: [w for w in all_words if word_to_lang[w] == lang] for lang in languages}
-            
-            for _ in range(min(500, target_edges - edge_count)):
-                if edge_count >= target_edges:
-                    break
-                    
-                lang1, lang2 = random.sample(languages, 2)
-                if family_words[lang1] and family_words[lang2]:
-                    word1 = random.choice(family_words[lang1])
-                    word2 = random.choice(family_words[lang2])
-                    
-                    if not G.has_edge(word1, word2):
-                        connection = CONNECTION_TYPES[1]  # Cognate
-                        G.add_edge(word1, word2,
-                                 label=connection['label'],
-                                 details={
-                                     'tags': connection['tags'] + [family.title()],
-                                     'description': f"Cognate relationship in {family} language family"
-                                 })
-                        edge_count += 1
-    
-    print(f"Added cognate edges, total: {edge_count}")
-    
-    # 4. Random semantic connections to ensure connectivity
-    remaining_edges = target_edges - edge_count
-    attempts = 0
-    max_attempts = remaining_edges * 3
-    
-    while edge_count < target_edges and attempts < max_attempts:
-        attempts += 1
-        word1, word2 = random.sample(all_words, 2)
-        
-        if not G.has_edge(word1, word2):
-            # Choose connection type based on words
-            if word_to_category[word1] == word_to_category[word2]:
-                connection = random.choice([CONNECTION_TYPES[2], CONNECTION_TYPES[4]])  # Synonym or Category
-            elif word_to_lang[word1] == word_to_lang[word2]:
-                connection = random.choice([CONNECTION_TYPES[2], CONNECTION_TYPES[6]])  # Synonym or Derived
-            else:
-                connection = random.choice([CONNECTION_TYPES[0], CONNECTION_TYPES[7]])  # Translation or Cultural
-            
-            G.add_edge(word1, word2,
-                     label=connection['label'],
-                     details={
-                         'tags': connection['tags'],
-                         'description': connection['description']
-                     })
-            edge_count += 1
-    
-    print(f"Final graph: {G.number_of_nodes()} nodes, {G.number_of_edges()} edges")
-    
-    # Ensure the graph is connected
-    if not nx.is_connected(G):
-        print("Graph is not connected, adding bridge edges...")
-        components = list(nx.connected_components(G))
-        for i in range(len(components) - 1):
-            # Connect components
-            node1 = random.choice(list(components[i]))
-            node2 = random.choice(list(components[i + 1]))
-            
-            connection = CONNECTION_TYPES[7]  # Cultural connection
-            G.add_edge(node1, node2,
-                     label=connection['label'],
-                     details={
-                         'tags': connection['tags'] + ['Bridge'],
-                         'description': "Bridge connection to ensure graph connectivity"
-                     })
-    
-    return G
+def _save_snapshot(G: nx.Graph, filename: str = None) -> str:
+    if not filename:
+        filename = f"graph_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    path = os.path.join(SNAPSHOT_DIR, filename)
+    data = json_graph.node_link_data(G)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    return path
 
-def save_test_dataset(G, filename='test_graph_3000_nodes.json'):
-    """Save the generated graph as a snapshot."""
-    os.makedirs('graph_snapshots', exist_ok=True)
-    
-    timestamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
-    full_filename = f"graph_{timestamp}_{filename}"
-    filepath = os.path.join('graph_snapshots', full_filename)
-    
-    # Convert to JSON format
-    graph_data = nx.node_link_data(G)
-    
-    with open(filepath, 'w', encoding='utf-8') as f:
-        json.dump(graph_data, f, indent=2, ensure_ascii=False)
-    
-    print(f"Test dataset saved to: {filepath}")
-    print(f"Graph statistics:")
-    print(f"  - Nodes: {G.number_of_nodes()}")
-    print(f"  - Edges: {G.number_of_edges()}")
-    print(f"  - Connected: {nx.is_connected(G)}")
-    print(f"  - Average degree: {2 * G.number_of_edges() / G.number_of_nodes():.2f}")
-    
-    # Language distribution
-    lang_counts = {}
-    for node, data in G.nodes(data=True):
-        tags = data.get('title', {}).get('tags', [])
-        for tag in tags:
-            if tag in ['English', 'Spanish', 'French', 'German', 'Japanese', 'Korean']:
-                lang_counts[tag] = lang_counts.get(tag, 0) + 1
-    
-    print(f"  - Language distribution: {lang_counts}")
-    
-    return filepath
+def _debug(msg: str):
+    if os.getenv("BN_DEBUG") == "1":
+        print(f"[BN] {msg}")
 
-def create_performance_test_scenarios():
-    """Create different sized datasets for performance testing."""
-    print("\nCreating multiple test datasets for performance testing...")
+def _is_valid_single_word(lemma: str) -> bool:
+    """Check if lemma is a valid single word (no spaces, underscores, hyphens, numbers)."""
+    if not lemma:
+        return False
+    # Reject multi-word expressions
+    if ' ' in lemma or '_' in lemma:
+        return False
+    # Reject hyphenated compounds (usually)
+    if '-' in lemma:
+        return False
+    # Reject if contains digits (often codes or technical terms)
+    if any(c.isdigit() for c in lemma):
+        return False
+    # Reject very short (typically abbreviations) or very long (often technical)
+    if len(lemma) < 2 or len(lemma) > 12:
+        return False
+    # Reject if contains parentheses (often disambiguation markers)
+    if '(' in lemma or ')' in lemma:
+        return False
+    return True
+
+def _is_likely_uncommon(lemma: str, gloss: str) -> bool:
+    """Check if the word/gloss suggests an uncommon or technical term."""
+    lemma_lower = lemma.lower()
+    gloss_lower = (gloss or "").lower()
     
-    scenarios = [
-        (500, "small"),
-        (1500, "medium"), 
-        (3000, "large"),
-        (5000, "extra_large")
+    # Reject specific technical/rare indicators in glosses
+    technical_indicators = [
+        'album by', 'film by', 'directed by', 'released by', 'produced by',
+        'tv series', 'television series', 'video game', 'manga', 'anime',
+        'football club', 'basketball', 'soccer', 'band', 'musician',
+        'protein', 'enzyme', 'gene', 'chemical', 'molecule', 'compound',
+        'species of', 'genus', 'botanical', 'scientific name',
+        'company', 'corporation', 'brand name', 'trademark',
+        'district', 'province', 'municipality', 'prefecture',
+        'season of', 'episode', 'chapter', 'extended play', 'ep',
+        'novel by', 'book by', 'written by', 'author',
+        'model', 'variant', 'version', 'edition',
+        'slang', 'colloquial', 'informal', 'dialect', 'archaic', 'obsolete',
+        'technical term', 'jargon', 'specialized',
+        'rotating pointer', 'timepiece', 'clock hand',  # too specific
+        'horse\'s manner', 'gait',  # too specific
+        'university', 'college', 'institute', 'organization',
+        'battle', 'war', 'military',
     ]
     
-    for target_nodes, size_name in scenarios:
-        print(f"\nGenerating {size_name} dataset with {target_nodes} nodes...")
-        
-        # Modify the generation to create different sizes
-        original_expanded_data = generate_expanded_vocabulary()
-        
-        # Truncate data to target size
-        truncated_data = {}
-        nodes_per_lang = target_nodes // len(original_expanded_data)
-        
-        for lang, data in original_expanded_data.items():
-            truncated_data[lang] = {
-                'words': data['words'][:nodes_per_lang],
-                'tags': data['tags']
-            }
-        
-        # Create graph with truncated data
-        G_test = nx.Graph()
-        all_words = []
-        word_to_lang = {}
-        word_to_category = {}
-        
-        semantic_categories = create_semantic_categories()
-        
-        node_count = 0
-        for lang, data in truncated_data.items():
-            for word in data['words']:
-                if node_count >= target_nodes:
-                    break
-                    
-                category = 'general'
-                for cat, cat_words in semantic_categories.items():
-                    if word in cat_words or any(base in word.lower() for base in cat_words[:10]):
-                        category = cat
-                        break
-                
-                description = f"The {lang.title()} word for a concept in the {category} category."
-                
-                G_test.add_node(word, 
-                              title={
-                                  'tags': data['tags'] + [category.title()],
-                                  'description': description
-                              },
-                              click_count=random.randint(0, 10))
-                
-                all_words.append(word)
-                word_to_lang[word] = lang
-                word_to_category[word] = category
-                node_count += 1
+    for indicator in technical_indicators:
+        if indicator in gloss_lower:
+            return True
+    
+    # Reject glosses that are too specific/technical (very long descriptions)
+    if len(gloss) > 200:
+        return True
+    
+    # Reject glosses that are too short (often ambiguous or incomplete)
+    if len(gloss) < 15:
+        return True
+    
+    # Reject words with unusual characters
+    if any(char in lemma for char in ['©', '®', '™', '†', '‡', '§', '¶', '•']):
+        return True
+    
+    return False
+
+def _simplify_gloss(gloss: str, lemma: str) -> str:
+    """Create a simple, learner-friendly description from the gloss."""
+    if not gloss:
+        return f"Common word: {lemma}"
+    
+    # Keep only the first sentence for simplicity
+    first_sentence = gloss.split('.')[0].strip()
+    if first_sentence:
+        # Limit length for readability
+        if len(first_sentence) > 120:
+            first_sentence = first_sentence[:120].rsplit(' ', 1)[0] + "..."
+        return first_sentence
+    
+    return gloss[:120]
+
+def _is_named_entity(syn) -> bool:
+    """Check if synset represents a named entity (proper noun)."""
+    try:
+        # Check categories/domains for named entity indicators
+        cats = syn.categories() if hasattr(syn, 'categories') else []
+        for cat in cats:
+            cat_str = str(cat).upper()
+            if any(x in cat_str for x in ['PERSON', 'LOCATION', 'ORGANIZATION', 'PLACE']):
+                return True
+    except Exception:
+        pass
+    return False
+
+# ---------------------------
+# Synthetic generator (no deps)
+# ---------------------------
+def generate_synthetic():
+    G = nx.Graph()
+    def add(nid, lang, desc):
+        G.add_node(nid, title={"tags":[lang], "description":desc}, click_count=0)
+    add("bread (EN)", "English", "Bread, a staple food made of flour.")
+    add("pan (ES)",   "Spanish", "Pan: bread in Spanish.")
+    add("pain (FR)",  "French",  "Pain: bread in French.")
+    add("food (EN)",  "English", "General category for edible items.")
+    add("baker (EN)", "English", "A person who bakes bread.")
+    G.add_edge("bread (EN)", "pan (ES)",  label="Translation",
+               details={"tags":["Translation","Equivalent"],"description":"Cross-lingual equivalent"})
+    G.add_edge("bread (EN)", "pain (FR)", label="Translation",
+               details={"tags":["Translation","Equivalent"],"description":"Cross-lingual equivalent"})
+    G.add_edge("bread (EN)", "food (EN)", label="Category",
+               details={"tags":["Category","Related"],"description":"Hypernym relation"})
+    G.add_edge("bread (EN)", "baker (EN)",label="Derived",
+               details={"tags":["Derivation","Word Formation"],"description":"Derivationally related"})
+    return G
+
+# ---------------------------
+# BabelNet helpers (Python API)
+# ---------------------------
+def _main_gloss_text(syn, preferred_lang):
+    """Try preferred language first, then any gloss."""
+    try:
+        g = syn.main_gloss(preferred_lang)
+        if g and g.gloss:
+            return _clean(g.gloss)
+    except Exception:
+        pass
+    try:
+        gls = syn.glosses()
+        if gls:
+            return _clean(gls[0].gloss or "")
+    except Exception:
+        pass
+    return ""
+
+def _pointer_name(ptr) -> str:
+    """Stable string for relation."""
+    if ptr is None:
+        return ""
+    return (getattr(ptr, "name", None) or getattr(ptr, "symbol", None) or str(ptr)).upper()
+
+def _process_synset_into_graph(G, syn, langs_enums, synset_to_nodes, max_total_nodes, total_nodes, nodes_per_lang, allowed_lang_codes):
+    """
+    Add nodes for a synset (via senses in requested languages) and return updated total_nodes.
+    Only adds valid single-word entries that meet quality criteria.
+    """
+    # Skip named entities
+    if _is_named_entity(syn):
+        _debug(f"synset {syn.id}: skipped (named entity)")
+        return total_nodes, nodes_per_lang
+
+    # node description from gloss
+    pref_lang = getattr(Language, "EN", None)
+    gloss = _main_gloss_text(syn, pref_lang)
+    
+    # Skip if gloss indicates uncommon/technical term
+    if _is_likely_uncommon("", gloss):
+        _debug(f"synset {syn.id}: skipped (technical/uncommon gloss)")
+        return total_nodes, nodes_per_lang
+
+    # try senses()
+    senses = []
+    try:
+        senses = list(syn.senses())
+    except Exception:
+        senses = []
+
+    added_here = 0
+    if not senses:
+        # fallback: at least one sense per desired language via main_sense()
+        for lang in langs_enums:
+            try:
+                ms = syn.main_sense(lang)
+                if ms:
+                    senses.append(ms)
+            except Exception:
+                continue
+
+    for s in senses:
+        if total_nodes >= max_total_nodes:
+            break
+        try:
+            lang_obj = s.language
+            lang_code = getattr(lang_obj, "name", str(lang_obj))
+            lemma = s.normalized_lemma or s.full_lemma
             
-            if node_count >= target_nodes:
+            # STRICT FILTER: Only accept our target languages
+            if lang_code not in allowed_lang_codes:
+                _debug(f"  rejected '{lemma}' ({lang_code}): not in target languages {allowed_lang_codes}")
+                continue
+            
+            if not lemma or not lang_code:
+                continue
+            
+            # Quality checks
+            if not _is_valid_single_word(lemma):
+                _debug(f"  rejected '{lemma}' ({lang_code}): not a valid single word")
+                continue
+            
+            # Check if word is likely uncommon/technical
+            if _is_likely_uncommon(lemma, gloss):
+                _debug(f"  rejected '{lemma}' ({lang_code}): uncommon/technical term")
+                continue
+            
+            # Check if first character is uppercase (likely proper noun)
+            if lemma[0].isupper():
+                _debug(f"  rejected '{lemma}' ({lang_code}): starts with uppercase (likely proper noun)")
+                continue
+            
+            nid = _node_id(lemma, lang_code)
+            if nid in G:
+                # still associate with this synset
+                synset_to_nodes[str(syn.id)].append(nid)
+                continue
+            
+            G.add_node(
+                nid,
+                title={
+                    "tags": [_lang_tag(lang_obj)],
+                    "description": _simplify_gloss(gloss, lemma),
+                },
+                click_count=0,
+            )
+            synset_to_nodes[str(syn.id)].append(nid)
+            nodes_per_lang[lang_code] = nodes_per_lang.get(lang_code, 0) + 1
+            total_nodes += 1
+            added_here += 1
+            _debug(f"  added '{lemma}' ({lang_code})")
+        except Exception as e:
+            _debug(f"  error processing sense: {e}")
+            continue
+
+    _debug(f"synset {syn.id}: +{added_here} nodes")
+    return total_nodes, nodes_per_lang
+
+# ---------------------------
+# BabelNet generator (online mode)
+# ---------------------------
+def generate_from_babelnet(words_per_lang=50, languages=None,
+                           intra_mode="star", max_sem_edges=8):
+    if not BN_AVAILABLE:
+        sys.exit(
+            "BabelNet API is not available. Activate your py3.8 env and:\n"
+            "  pip install babelnet networkx\n"
+            "Also ensure babelnet_conf.yml is in the current directory."
+        )
+
+    # Parse languages list
+    if not languages:
+        languages = ["EN","FR","ES","JA","KO"]
+    langs_enums = []
+    for code in languages:
+        try:
+            langs_enums.append(getattr(Language, code))
+        except Exception:
+            pass
+
+    # High-quality seed words: common, concrete nouns/verbs/adjectives
+    # These are basic vocabulary words that should have good coverage
+    quality_seeds = {
+        "EN": [
+            # Common nouns
+            "water","food","house","book","tree","hand","eye","day","time","person",
+            "child","woman","man","city","country","world","year","life","work","home",
+            # Common verbs
+            "eat","drink","walk","run","sleep","read","write","speak","think","know",
+            "want","give","take","come","go","see","hear","feel","love","help",
+            # Common adjectives
+            "good","bad","big","small","hot","cold","new","old","happy","sad",
+            "red","blue","green","fast","slow","high","low","long","short","easy"
+        ],
+        "FR": [
+            "eau","nourriture","maison","livre","arbre","main","oeil","jour","temps","personne",
+            "enfant","femme","homme","ville","pays","monde","année","vie","travail","maison",
+            "manger","boire","marcher","courir","dormir","lire","écrire","parler","penser","savoir",
+            "vouloir","donner","prendre","venir","aller","voir","entendre","sentir","aimer","aider",
+            "bon","mauvais","grand","petit","chaud","froid","nouveau","vieux","heureux","triste",
+            "rouge","bleu","vert","rapide","lent","haut","bas","long","court","facile"
+        ],
+        "ES": [
+            "agua","comida","casa","libro","árbol","mano","ojo","día","tiempo","persona",
+            "niño","mujer","hombre","ciudad","país","mundo","año","vida","trabajo","hogar",
+            "comer","beber","caminar","correr","dormir","leer","escribir","hablar","pensar","saber",
+            "querer","dar","tomar","venir","ir","ver","oír","sentir","amar","ayudar",
+            "bueno","malo","grande","pequeño","caliente","frío","nuevo","viejo","feliz","triste",
+            "rojo","azul","verde","rápido","lento","alto","bajo","largo","corto","fácil"
+        ],
+        "JA": [
+            "水","食べ物","家","本","木","手","目","日","時間","人",
+            "子供","女性","男性","都市","国","世界","年","生活","仕事","家",
+            "食べる","飲む","歩く","走る","寝る","読む","書く","話す","思う","知る",
+            "欲しい","与える","取る","来る","行く","見る","聞く","感じる","愛する","助ける",
+            "良い","悪い","大きい","小さい","暑い","寒い","新しい","古い","幸せ","悲しい",
+            "赤","青","緑","速い","遅い","高い","低い","長い","短い","簡単"
+        ],
+        "KO": [
+            "물","음식","집","책","나무","손","눈","날","시간","사람",
+            "아이","여자","남자","도시","나라","세계","년","생활","일","집",
+            "먹다","마시다","걷다","달리다","자다","읽다","쓰다","말하다","생각하다","알다",
+            "원하다","주다","가지다","오다","가다","보다","듣다","느끼다","사랑하다","돕다",
+            "좋다","나쁘다","크다","작다","뜨겁다","춥다","새롭다","오래되다","행복하다","슬프다",
+            "빨강","파랑","초록","빠르다","느리다","높다","낮다","길다","짧다","쉽다"
+        ]
+    }
+    
+    seeds_per_lang = {L: quality_seeds.get(L, []) for L in languages if L in quality_seeds}
+
+    # Use noun, verb, and adjective POS
+    poses = [POS.NOUN, POS.VERB, POS.ADJ] if POS is not None else None
+
+    G = nx.Graph()
+    synset_to_nodes = defaultdict(list)
+    total_nodes = 0
+    nodes_per_lang = {}
+    seen_syn_ids = set()
+    
+    max_total_nodes = words_per_lang * len(languages)
+
+    print(f"[info] Target: {words_per_lang} words per language across {len(languages)} languages")
+
+    # 1) collect synsets from seeds and process them directly
+    for L, lemmas in seeds_per_lang.items():
+        if total_nodes >= max_total_nodes:
+            break
+        
+        current_lang_count = nodes_per_lang.get(L, 0)
+        if current_lang_count >= words_per_lang:
+            print(f"[info] {L}: reached target ({current_lang_count} words)")
+            continue
+            
+        try:
+            from_lang_enum = getattr(Language, L)
+        except Exception:
+            continue
+
+        for lemma in lemmas:
+            if total_nodes >= max_total_nodes:
                 break
-        
-        # Add edges (proportional to nodes)
-        target_edges = min(node_count * 2, node_count * 4)
-        
-        for _ in range(target_edges):
-            if len(all_words) < 2:
+            
+            current_lang_count = nodes_per_lang.get(L, 0)
+            if current_lang_count >= words_per_lang:
                 break
-                
-            word1, word2 = random.sample(all_words, 2)
-            if not G_test.has_edge(word1, word2):
-                connection = random.choice(CONNECTION_TYPES)
-                G_test.add_edge(word1, word2,
-                               label=connection['label'],
-                               details={
-                                   'tags': connection['tags'],
-                                   'description': connection['description']
-                               })
+
+            # ask for senses available in our desired languages
+            try:
+                synsets = bn.get_synsets(
+                    lemma,
+                    from_langs=[from_lang_enum],
+                    to_langs=langs_enums if langs_enums else None,
+                    poses=poses
+                )
+            except Exception:
+                synsets = []
+
+            if synsets:
+                _debug(f"get_synsets: {lemma}/{L} -> {len(synsets)} synsets")
+            else:
+                _debug(f"NO synsets for {lemma}/{L}")
+
+            # Take only the first synset (most common meaning)
+            for syn in synsets[:1]:
+                sid = str(getattr(syn, "id", ""))
+                if not sid or sid in seen_syn_ids:
+                    continue
+                seen_syn_ids.add(sid)
+
+                total_nodes, nodes_per_lang = _process_synset_into_graph(
+                    G, syn, langs_enums, synset_to_nodes, max_total_nodes, total_nodes, nodes_per_lang, languages
+                )
+                if total_nodes >= max_total_nodes:
+                    break
+
+    if total_nodes == 0:
+        print("[warn] No nodes created. Check BabelNet API configuration.")
+        return G
+
+    # Print statistics
+    print(f"\n[info] Nodes created per language:")
+    for lang in languages:
+        count = nodes_per_lang.get(lang, 0)
+        print(f"  {lang}: {count} words")
+
+    # 2) intra-synset edges (Synonym vs Translation)
+    def node_lang(n):
+        tags = G.nodes[n].get("title", {}).get("tags", [])
+        return tags[0] if tags else ""
+
+    if intra_mode == "clique":
+        for sid, nodes in synset_to_nodes.items():
+            n = len(nodes)
+            if n < 2:
+                continue
+            for i in range(n):
+                for j in range(i + 1, n):
+                    a, b = nodes[i], nodes[j]
+                    if G.has_edge(a, b):
+                        continue
+                    la, lb = node_lang(a), node_lang(b)
+                    meta = REL_MAP["SYNONYM"] if la == lb else TRANSLATION_META
+                    G.add_edge(a, b, label=meta["label"], details={"tags": meta["tags"], "description": meta["desc"]})
+    else:
+        # STAR mode: center ↔ others
+        for sid, nodes in synset_to_nodes.items():
+            if len(nodes) < 2:
+                continue
+            center = nodes[0]
+            for n in nodes[1:]:
+                if G.has_edge(center, n):
+                    continue
+                la, lb = node_lang(center), node_lang(n)
+                meta = REL_MAP["SYNONYM"] if la == lb else TRANSLATION_META
+                G.add_edge(center, n, label=meta["label"],
+                           details={"tags": meta["tags"], "description": meta["desc"]})
+
+    # 3) outgoing semantic edges (hypernym/hyponym/derivation) — capped per synset
+    MAX_SEM_EDGES_PER_SYNSET = int(max_sem_edges) if max_sem_edges is not None else 8
+
+    for sid, src_nodes in synset_to_nodes.items():
+        # fetch synset once by id to read relations; skip quietly on failure
+        try:
+            syn = bn.get_synset(sid)
+            edges = list(syn.outgoing_edges())
+        except Exception:
+            continue
+
+        wired = 0
+        for e in edges:
+            if wired >= MAX_SEM_EDGES_PER_SYNSET:
+                break
+            rel_name = _pointer_name(getattr(e, "pointer", None))
+            tgt_sid = str(getattr(e, "id_target", ""))
+            if not rel_name or not tgt_sid or rel_name not in REL_MAP:
+                continue
+            tgt_nodes = synset_to_nodes.get(tgt_sid)
+            if not tgt_nodes:
+                continue
+            meta = REL_MAP[rel_name]
+            # connect first node ↔ first node to stay sparse
+            a = src_nodes[0]
+            b = tgt_nodes[0]
+            if a == b or G.has_edge(a, b):
+                continue
+            G.add_edge(a, b, label=meta["label"],
+                       details={"tags": meta["tags"], "description": meta["desc"]})
+            wired += 1
+        _debug(f"relations from {sid}: +{wired} edges")
+
+    # 4) Remove isolated nodes (nodes with no connections)
+    isolated_nodes = list(nx.isolates(G))
+    if isolated_nodes:
+        print(f"\n[info] Removing {len(isolated_nodes)} isolated nodes with no connections")
+        G.remove_nodes_from(isolated_nodes)
         
-        # Save the test dataset
-        filename = f"test_{size_name}_{target_nodes}_nodes.json"
-        save_test_dataset(G_test, filename)
+        # Update nodes_per_lang count
+        for node in isolated_nodes:
+            lang_tags = G.nodes.get(node, {}).get("title", {}).get("tags", [])
+            if lang_tags:
+                lang_name = lang_tags[0]
+                # Map back to language code
+                lang_code = None
+                for code, name in LANG_TAG.items():
+                    if name == lang_name:
+                        lang_code = code
+                        break
+                if lang_code and lang_code in nodes_per_lang:
+                    nodes_per_lang[lang_code] = max(0, nodes_per_lang[lang_code] - 1)
+    
+    # 5) Check connectivity and warn if graph is too fragmented
+    if G.number_of_nodes() > 0:
+        num_components = nx.number_connected_components(G)
+        largest_component = max(nx.connected_components(G), key=len)
+        largest_size = len(largest_component)
+        
+        print(f"\n[info] Graph connectivity:")
+        print(f"  Connected components: {num_components}")
+        print(f"  Largest component: {largest_size} nodes ({largest_size*100//G.number_of_nodes()}%)")
+        
+        if num_components > G.number_of_nodes() // 10:
+            print(f"  [warn] Graph is fragmented - consider running with more seeds or different parameters")
+
+    return G
+
+# ---------------------------
+# CLI
+# ---------------------------
+def main():
+    ap = argparse.ArgumentParser(description="Generate graph snapshots for DIY-MKG")
+    ap.add_argument("--mode", choices=["synthetic", "babelnet"], default="synthetic")
+    ap.add_argument("--words-per-lang", type=int, default=50,
+                    help="Target number of words per language (default: 50)")
+    ap.add_argument("--outfile", type=str, default=None)
+
+    ap.add_argument("--languages", type=str, default="EN,FR,ES,JA,KO",
+                    help="Comma-separated language codes (e.g., EN,FR,ES,JA,KO)")
+    ap.add_argument("--intra-mode", choices=["star", "clique"], default="star",
+                    help="Intra-synset connection pattern (default star)")
+    ap.add_argument("--max-sem-edges", type=int, default=8,
+                    help="Max semantic edges per synset (default 8)")
+
+    args = ap.parse_args()
+
+    if args.mode == "synthetic":
+        print("[Synthetic] Building tiny test graph …")
+        G = generate_synthetic()
+        out = _save_snapshot(G, args.outfile or "test_synthetic_small.json")
+        print(f"[info] Nodes: {G.number_of_nodes()}  Edges: {G.number_of_edges()}")
+        print(f"Saved: {out}")
+        return
+
+    # BabelNet mode
+    langs = [c.strip().upper() for c in (args.languages or "").split(",") if c.strip()]
+    print("[BabelNet] Building graph via official Python API (online mode) …")
+    G = generate_from_babelnet(
+        words_per_lang=args.words_per_lang,
+        languages=langs,
+        intra_mode=args.intra_mode,
+        max_sem_edges=args.max_sem_edges,
+    )
+    print(f"\n[info] Total Nodes: {G.number_of_nodes()}  Edges: {G.number_of_edges()}")
+    out = _save_snapshot(G, args.outfile or f"graph_babelnet_{args.words_per_lang}.json")
+    print(f"Saved: {out}")
 
 if __name__ == "__main__":
-    print("DIY-MKG Large Dataset Generator")
-    print("=" * 40)
-    
-    # Generate main test dataset
-    print("Generating main 3000-node dataset...")
-    G = generate_large_dataset()
-    main_file = save_test_dataset(G)
-    
-    # Create additional test scenarios
-    create_performance_test_scenarios()
-    
-    print("\n" + "=" * 40)
-    print("Dataset generation complete!")
-    print("\nTo use these datasets:")
-    print("1. Run this script: python generate_test_data.py")
-    print("2. Start your Flask app: python app.py")
-    print("3. Use the 'Load Snapshot' feature to load any generated dataset")
-    print("4. Test performance with different dataset sizes")
-    
-    print(f"\nMain dataset saved as: {os.path.basename(main_file)}")
-    print("Additional test datasets created for performance comparison.")
-    print("\nRecommended testing order:")
-    print("1. test_small_500_nodes.json - Basic functionality")
-    print("2. test_medium_1500_nodes.json - Mid-range performance") 
-    print("3. test_large_3000_nodes.json - Target performance")
-    print("4. test_extra_large_5000_nodes.json - Stress test")
+    main()
