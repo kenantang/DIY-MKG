@@ -1,0 +1,130 @@
+{# 
+  Renders a variety of graph/dictionary answers into a clean HTML block.
+  Context passed from Flask:
+    kind: str        -> one of {'define','neighbors','hubs','group_by_tag','path','tag_nodes','tag_links','compare','learning_path','quiz','cloze'}
+    result: any      -> data structure for that kind
+    question: dict   -> original payload sent to /ask (e.g., term/from/to/focus/tag)
+#}
+<div class="answer-card" style="border:1px solid #e5e7eb;border-radius:12px;padding:16px;margin:8px 0;font-family:system-ui, -apple-system, Segoe UI, Roboto;">
+  {% if kind == 'define' %}
+    <h3 style="margin:0 0 8px">Definition</h3>
+    <div style="color:#111827">{{ result or "No definition found." }}</div>
+
+  {% elif kind == 'neighbors' %}
+    <h3 style="margin:0 0 8px">Neighbors for <em>{{ question.focus }}</em></h3>
+    {% if result and result.neighbors %}
+      <ul style="margin:6px 0 0 18px">
+        {% for n in result.neighbors %}<li>{{ n }}</li>{% endfor %}
+      </ul>
+    {% else %}
+      <div>No neighbors found.</div>
+    {% endif %}
+
+  {% elif kind == 'hubs' %}
+    <h3 style="margin:0 0 8px">Top Hubs</h3>
+    {% if result %}
+      <ol style="margin:6px 0 0 18px">
+        {% for node,deg in result %}<li><strong>{{ node }}</strong> &middot; degree {{ deg }}</li>{% endfor %}
+      </ol>
+    {% else %}<div>No hubs.</div>{% endif %}
+
+  {% elif kind == 'group_by_tag' %}
+    <h3 style="margin:0 0 8px">Nodes Grouped by Tag</h3>
+    {% if result %}
+      {% for tag, nodes in result.items() %}
+        <div style="margin:8px 0">
+          <strong>{{ tag }}</strong>
+          {% if nodes %}
+            <div style="font-size:0.95em;color:#374151">{{ nodes|join(', ') }}</div>
+          {% else %}<div>None</div>{% endif %}
+        </div>
+      {% endfor %}
+    {% else %}<div>No tags.</div>{% endif %}
+
+  {% elif kind == 'path' %}
+    <h3 style="margin:0 0 8px">Path</h3>
+    {% if result and result.path %}
+      <div>{{ result.path|join('  →  ') }}</div>
+    {% else %}
+      <div>No path found between <em>{{ result.from }}</em> and <em>{{ result.to }}</em>.</div>
+    {% endif %}
+
+  {% elif kind == 'tag_nodes' %}
+    <h3 style="margin:0 0 8px">Nodes with Tag: {{ result.tag }}</h3>
+    {% if result.nodes %}
+      <div style="color:#374151">{{ result.nodes|join(', ') }}</div>
+    {% else %}<div>None</div>{% endif %}
+
+  {% elif kind == 'tag_links' %}
+    <h3 style="margin:0 0 8px">Links within Tag: {{ result.tag }}</h3>
+    {% if result.links %}
+      <ul style="margin:6px 0 0 18px">
+        {% for s,t in result.links %}<li>{{ s }} — {{ t }}</li>{% endfor %}
+      </ul>
+    {% else %}<div>None</div>{% endif %}
+
+  {% elif kind == 'compare' %}
+    <h3 style="margin:0 0 8px">Compare: {{ question.a }} vs {{ question.b }}</h3>
+    <div style="margin:4px 0"><strong>Shared neighbors:</strong> {{ (result.shared or [])|join(', ') if result.shared else '—' }}</div>
+    <div style="margin:4px 0"><strong>Unique to {{ question.a }}:</strong> {{ (result.unique_to_a or [])|join(', ') if result.unique_to_a else '—' }}</div>
+    <div style="margin:4px 0"><strong>Unique to {{ question.b }}:</strong> {{ (result.unique_to_b or [])|join(', ') if result.unique_to_b else '—' }}</div>
+    {% if result.def_a or result.def_b %}
+      <div style="margin-top:8px">
+        <strong>Definitions</strong>
+        <div><em>{{ question.a }}</em>: {{ result.def_a or '—' }}</div>
+        <div><em>{{ question.b }}</em>: {{ result.def_b or '—' }}</div>
+      </div>
+    {% endif %}
+
+  {% elif kind == 'learning_path' %}
+    <h3 style="margin:0 0 8px">Learning Path from {{ result.start }}</h3>
+    {% if result.path %}
+      <div>{{ result.path|join('  →  ') }}</div>
+    {% else %}<div>No steps available.</div>{% endif %}
+
+  {% elif kind == 'quiz' %}
+    <h3 style="margin:0 0 8px">Quiz</h3>
+    {% if result.mcq %}
+      <div style="margin:6px 0"><strong>Multiple Choice</strong></div>
+      <ol style="margin:0 0 0 18px">
+        {% for q in result.mcq %}
+          <li>
+            <div>{{ q.question }}</div>
+            <ul style="margin:4px 0 10px 18px">
+              {% for opt in q.options %}<li>{{ opt }}</li>{% endfor %}
+            </ul>
+            <div style="font-size:0.92em;color:#4b5563">Answer: {{ q.answer }}</div>
+          </li>
+        {% endfor %}
+      </ol>
+    {% endif %}
+    {% if result.cloze %}
+      <div style="margin:10px 0 6px"><strong>Fill-in-the-blank</strong></div>
+      <ol style="margin:0 0 0 18px">
+        {% for c in result.cloze %}
+          <li>
+            <div>{{ c.question }}</div>
+            <div style="font-size:0.92em;color:#4b5563">Answer: {{ c.answer }}</div>
+          </li>
+        {% endfor %}
+      </ol>
+    {% endif %}
+
+  {% elif kind == 'cloze' %}
+    <h3 style="margin:0 0 8px">Fill-in-the-blank</h3>
+    {% if result.cloze %}
+      <ol style="margin:0 0 0 18px">
+        {% for c in result.cloze %}
+          <li>
+            <div>{{ c.question }}</div>
+            <div style="font-size:0.92em;color:#4b5563">Answer: {{ c.answer }}</div>
+          </li>
+        {% endfor %}
+      </ol>
+    {% else %}<div>No items.</div>{% endif %}
+
+  {% else %}
+    <h3 style="margin:0 0 8px">Answer</h3>
+    <pre style="white-space:pre-wrap;font-size:12px;color:#374151">{{ result | tojson }}</pre>
+  {% endif %}
+</div>

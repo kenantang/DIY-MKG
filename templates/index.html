@@ -3,8 +3,22 @@
 <head>
     <meta charset="UTF-8">
     <title>DIY-MKG</title>
-    <link href="https://unpkg.com/vis-network/styles/vis-network.min.css" rel="stylesheet" type="text/css" />
     <style>
+        #graph-container {
+            width: 100%;
+            height: 100vh;           /* or: calc(100vh - 140px) if you have a fixed header */
+            min-height: 520px;
+            display: flex;
+        }
+
+        /* Show the graph first; quiz is hidden until started */
+        #quiz-container {
+            display: none;
+        }
+        .quiz-question.flagged {
+            outline: 2px dashed #f59e0b;
+            background: #fff7ed;
+        }
         body, html { margin: 0; padding: 0; width: 100%; height: 100%; font-family: sans-serif; background-color: #f0f2f5; }
         .view-container { width: 100%; height: 100%; }
         #graph-container { display: flex; }
@@ -46,6 +60,41 @@
         .quiz-question p { font-size: 1.1em; font-weight: bold; margin: 0; }
         .flag-question { font-weight: normal; font-size: 0.9em; cursor: pointer; }
         .quiz-options label { display: block; padding: 10px; margin: 5px 0; border-radius: 4px; border: 1px solid #ccc; cursor: pointer; }
+        /* === Prompt Ideas Drawer === */
+        #ideas-drawer { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
+        #ideas-scrim { position: absolute; inset: 0; background: rgba(0,0,0,.35); opacity: 0; transition: opacity .25s ease; }
+        .drawer-panel {
+            position: absolute; top: 0; right: 0; height: 100%;
+            width: min(420px, 92vw); background: #fff; box-shadow: -8px 0 24px rgba(0,0,0,.15);
+            transform: translateX(100%); transition: transform .25s ease; display: flex; flex-direction: column;
+            border-left: 1px solid #e5e7eb;
+        }
+        .drawer-header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px; border-bottom:1px solid #e5e7eb; }
+        .drawer-header h3 { margin:0; font-size:16px; }
+        .drawer-close { border:none; background:transparent; font-size:22px; cursor:pointer; line-height:1; }
+        .drawer-body { padding:8px 14px 14px; overflow:auto; flex:1; }
+        #ideas-filter {
+            width:100%; box-sizing:border-box; padding:8px 10px; margin:4px 0 10px;
+            border:1px solid #d1d5db; border-radius:8px; font-size:14px;
+        }
+        .idea-item {
+            display:block; text-decoration:none; color:#1f2937; border:1px solid #e5e7eb; border-radius:10px;
+            padding:10px 12px; margin:6px 0; background:#fff; transition: transform .12s ease, box-shadow .12s ease, background .12s ease;
+        }
+        .idea-item:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,.08); }
+        .idea-pill { font-size:11px; color:#2563eb; border:1px solid #bfdbfe; background:#eff6ff; padding:2px 6px; border-radius:999px; margin-left:6px; }
+        #ideas-drawer.open { pointer-events:auto; }
+        #ideas-drawer.open #ideas-scrim { opacity:1; }
+        #ideas-drawer.open .drawer-panel { transform: translateX(0); }
+        /* === Graph Ideas Drawer === */
+        #graph-ideas-drawer { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
+        #graph-ideas-scrim { position: absolute; inset: 0; background: rgba(0,0,0,.35); opacity: 0; transition: opacity .25s ease; }
+        #graph-ideas-filter { width:100%; margin-bottom:8px; padding:8px 10px; border:1px solid #e5e7eb; border-radius:8px; outline:none; }
+        #graph-ideas-drawer.open { pointer-events:auto; }
+        #graph-ideas-drawer.open #graph-ideas-scrim { opacity:1; }
+        #graph-ideas-drawer.open .drawer-panel { transform: translateX(0); }
+
+
     </style>
 </head>
 <body>
@@ -77,6 +126,34 @@
                         <input type="search" id="search-input" list="nodelist" placeholder="Type to search a word...">
                         <datalist id="nodelist"></datalist>
                         <button id="search-btn">Zoom to Word</button>
+                        <button id="graph-prompts-btn" style="margin-top:6px;">Graph Question Ideas</button>
+                        <!-- Graph Answers Panel -->
+                        <div id="graph-answer-panel" style="margin-top:10px;">
+                            <label style="display:block;font-weight:600;margin:8px 0 6px;">Graph Answers</label>
+                            <label style="display:block;font-weight:600;margin:8px 0 6px;">Graph Question</label>
+                            <div id="graph-question" style="
+                                background:#fff;border:1px dashed #cbd5e1;border-radius:8px;
+                                padding:8px;min-height:20px; font-style:italic; color:#334155;">—</div>
+                            <div id="graph-answer" style="
+                                background:#f3f4f6;border:1px solid #e5e7eb;border-radius:8px;
+                                padding:10px;min-height:90px;max-height:220px;overflow:auto;"></div>
+                            <div style="display:flex;gap:6px;margin-top:8px;">
+                                <button id="clear-graph-answer-btn" style="background:#6b7280;">Clear</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="control-group">
+                    <h3 class="collapsible-header">Word Size Mode</h3>
+                    <div class="collapsible-content">
+                        <label style="display:flex; gap:10px; align-items:center;">
+                            <input type="radio" name="size-mode" id="size-mode-degree" checked>
+                            Degree (edges)
+                        </label>
+                        <label style="display:flex; gap:10px; align-items:center; margin-top:6px;">
+                            <input type="radio" name="size-mode" id="size-mode-clicks">
+                            Clicks
+                        </label>
                     </div>
                 </div>
                 <div class="control-group">
@@ -96,7 +173,8 @@
                     <div class="collapsible-content">
                         <textarea id="llm-query-input" placeholder="Ask a question..."></textarea>
                         <button id="llm-query-btn">Query</button>
-                        <pre id="llm-output">AI answer will appear here.</pre>
+                        <button id="prompt-ideas-btn" style="margin-top:6px;">Prompt ideas</button>
+                        <div id="llm-output">AI answer will appear here.</div>
                     </div>
                 </div>
                 <div class="control-group" id="node-details-panel">
@@ -107,6 +185,8 @@
                         <label for="node-description-input">Description (Markdown supported)</label>
                         <textarea id="node-description-input" placeholder="## Title..."></textarea>
                         <button id="update-node-details-btn" style="margin-top: 10px;">Save Details & Snapshot</button>
+                        <label>Clicks</label>
+                        <div id="node-clicks" style="font-weight:600;">0</div>
                     </div>
                 </div>
                 <div class="control-group" id="suggestions-panel">
@@ -132,6 +212,32 @@
                         <button id="remove-edge-btn" class="remove-btn">Remove Edge</button>
                     </div>
                 </div>
+            <div id="ideas-drawer" aria-hidden="true">
+                <div id="ideas-scrim"></div>
+                <div class="drawer-panel" role="dialog" aria-label="Prompt ideas">
+                    <div class="drawer-header">
+                        <h3>Prompt ideas</h3>
+                        <button id="ideas-close" class="drawer-close" aria-label="Close">×</button>
+                    </div>
+                    <div class="drawer-body">
+                        <input id="ideas-filter" type="search" placeholder="Filter prompts..." />
+                        <div id="ideas-list"></div>
+                    </div>
+                </div>
+            </div>
+            <div id="graph-ideas-drawer" aria-hidden="true">
+                <div id="graph-ideas-scrim"></div>
+                <div class="drawer-panel" role="dialog" aria-label="Graph question ideas">
+                    <div class="drawer-header">
+                        <h3>Graph question ideas</h3>
+                        <button id="graph-ideas-close" class="drawer-close" aria-label="Close">×</button>
+                    </div>
+                    <div class="drawer-body">
+                        <input id="graph-ideas-filter" type="search" placeholder="Filter graph prompts..." />
+                        <div id="graph-ideas-list"></div>
+                    </div>
+                </div>
+            </div>
             </div>
         </div>
     </div>
@@ -159,7 +265,9 @@
         </div>
     </div>
     
-    <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/graphology/0.25.4/graphology.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sigma.js/2.4.0/sigma.min.js"></script>
+
     <script src="/static/main.js"></script>
 </body>
 </html>

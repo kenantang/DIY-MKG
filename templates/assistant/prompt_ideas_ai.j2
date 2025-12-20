@@ -1,0 +1,19 @@
+{# prompt_ideas_ai.j2 #}
+{% set term = node or 'the word' %}
+[
+  {"prompt": "Define {{ term|e }}.", "autoAnswerable": true, "intent": "define"},
+  {"prompt": "Explain {{ term|e }} in simple terms.", "autoAnswerable": true, "intent": "define"},
+  {"prompt": "Give a concise definition and one example sentence for {{ term|e }}.", "autoAnswerable": true, "intent": "define"},
+
+  {"prompt": "Translate {{ term|e }} into <language>.", "autoAnswerable": false, "intent": "translate"},
+  {"prompt": "What is the difference between {{ term|e }} and <similar word>?", "autoAnswerable": false, "intent": "compare"},
+  {"prompt": "List 3 common synonyms and 3 antonyms for {{ term|e }}.", "autoAnswerable": false, "intent": "lexicon"},
+
+  {"prompt": "Quiz me on definitions for <topic> (5 questions).", "autoAnswerable": false, "intent": "quiz"},
+  {"prompt": "Create 5 cloze (fill-in-the-blank) items using {{ term|e }} and related ideas.", "autoAnswerable": false, "intent": "cloze"},
+  {"prompt": "Give 3 multiple-choice questions to test understanding of {{ term|e }}.", "autoAnswerable": false, "intent": "quiz"},
+
+  {"prompt": "Use {{ term|e }} in three different sentences (beginner, intermediate, advanced).", "autoAnswerable": false, "intent": "usage"},
+  {"prompt": "Explain {{ term|e }} with an analogy a 10-year-old would understand.", "autoAnswerable": false, "intent": "analogy"},
+  {"prompt": "What are common misconceptions about {{ term|e }}? Correct them briefly.", "autoAnswerable": false, "intent": "misconceptions"}
+]
